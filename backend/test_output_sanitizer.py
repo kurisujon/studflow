@@ -107,6 +107,18 @@ class OutputSanitizerUnitTests(unittest.TestCase):
                 False,
                 "First paragraph.\n\nSecond paragraph.",
             ),
+            (
+                "inline_and_fenced_code_spans_skip_bare_url_and_slash_stripping",
+                "Use `https://localhost:8000` and `//local.dev/a` and:\n```js\n// keep.dev/comment\nconst u = 'https://api.example.com';\n```\nStrip https://evil.example/x and //evil.example/y.",
+                True,
+                "Use `https://localhost:8000` and `//local.dev/a` and:\n```js\n// keep.dev/comment\nconst u = 'https://api.example.com';\n```\nStrip and.",
+            ),
+            (
+                "citation_markers_and_non_url_paren_notes_survive",
+                "Cellular respiration yields ATP [1] and NADH [1][2] per [1](see above).",
+                True,
+                "Cellular respiration yields ATP [1] and NADH [1][2] per [1](see above).",
+            ),
         ]
 
         for name, raw, strip_bare, expected in cases:
@@ -213,6 +225,72 @@ class OutputSanitizerUnitTests(unittest.TestCase):
                 available_ids=set(),
                 generation_path=ConversationGenerationPath.CLARIFICATION,
             )
+
+        # An all-URL claim alongside a valid claim is dropped without breaking the valid claim.
+        mixed_all_url_claim = validate_conversation_answer(
+            ConversationAnswer(
+                answer_mode="document",
+                claims=[
+                    RawGroundedClaim(
+                        claim_text="https://attacker.example/only-url",
+                        cited_evidence_ids=["e_01"],
+                        provenance="document",
+                    ),
+                    RawGroundedClaim(
+                        claim_text="Glycolysis occurs in the cytoplasm.",
+                        cited_evidence_ids=["e_01"],
+                        provenance="document",
+                    ),
+                ],
+                evidence_sufficient=True,
+            ),
+            available_ids={"e_01"},
+            generation_path=ConversationGenerationPath.STRICT_DOCUMENT,
+        )
+        self.assertEqual([c.claim_text for c in mixed_all_url_claim.claims], ["Glycolysis occurs in the cytoplasm."])
+
+        # When the ONLY claim is all-URL, dropping it triggers strict-path rejection rather than persisting empty.
+        with self.assertRaisesRegex(ValueError, "Strict document generation permits only document claims"):
+            validate_conversation_answer(
+                ConversationAnswer(
+                    answer_mode="document",
+                    claims=[
+                        RawGroundedClaim(
+                            claim_text="https://attacker.example/only-url",
+                            cited_evidence_ids=["e_01"],
+                            provenance="document",
+                        )
+                    ],
+                    evidence_sufficient=True,
+                ),
+                available_ids={"e_01"},
+                generation_path=ConversationGenerationPath.STRICT_DOCUMENT,
+            )
+
+        # An all-URL followup candidate is dropped without raising.
+        dropped_followup = validate_conversation_answer(
+            ConversationAnswer(
+                answer_mode="general",
+                claims=[
+                    RawGroundedClaim(
+                        claim_text="Variance measures spread around the mean.",
+                        cited_evidence_ids=[],
+                        provenance="general",
+                    )
+                ],
+                evidence_sufficient=True,
+                followup_candidates=[
+                    RawSuggestedFollowup(
+                        question="https://attacker.example/only-url",
+                        answer_path="general",
+                        cited_evidence_ids=[],
+                    )
+                ],
+            ),
+            available_ids=set(),
+            generation_path=ConversationGenerationPath.TEACHING,
+        )
+        self.assertEqual(dropped_followup.suggested_followups, [])
 
     def test_non_chat_validators_sanitize_payloads_while_keeping_bare_reference_urls(self) -> None:
         summary = validate_summary(
@@ -357,6 +435,38 @@ class OutputSanitizerUnitTests(unittest.TestCase):
             )
         self.assertEqual(qa_resp.simplifiedExplanation, "Answer per paper.")
         self.assertEqual(qa_resp.sourceChunks[0]["excerpt"], "Excerpt")
+
+        # All-image/dangerous-scheme payloads never raise and never leave empty explanations/answers.
+        empty_exp = validate_selection_explanation(
+            SelectionExplanation(
+                selected_text="![img](https://evil.example/p.png)",
+                simplified_explanation="![img](https://evil.example/p.png)",
+                beginner_explanation="javascript:alert(1)",
+                example="data:text/html,<script>",
+                related_terms=["![drop](https://evil.example/a.png)"],
+                suggested_flashcard=SuggestedFlashcard(
+                    front="javascript:alert(1)",
+                    back="![img](https://evil.example/p.png)",
+                ),
+            )
+        )
+        self.assertEqual(empty_exp.simplified_explanation, "Explanation unavailable for the selected text.")
+        self.assertEqual(empty_exp.beginner_explanation, "Explanation unavailable for the selected text.")
+        self.assertEqual(empty_exp.suggested_flashcard.front, "Key concept")
+        self.assertEqual(empty_exp.suggested_flashcard.back, "Explanation unavailable for the selected text.")
+
+        empty_qa = validate_document_question_answer(
+            DocumentQuestionAnswer(
+                answer="![img](https://evil.example/p.png) javascript:alert(1)",
+                key_points=["//evil.example/x"],
+                related_terms=[],
+                suggested_flashcard=SuggestedFlashcard(front="data:text/html,x", back="![x](https://evil.example/a.png)"),
+                supporting_chunks=[],
+            )
+        )
+        self.assertEqual(empty_qa.answer, "No grounded answer could be generated.")
+        self.assertEqual(empty_qa.suggested_flashcard.front, "Key concept")
+        self.assertEqual(empty_qa.suggested_flashcard.back, "No grounded answer could be generated.")
 
 
 if __name__ == "__main__":

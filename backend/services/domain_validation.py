@@ -24,10 +24,13 @@ from services.ai_service import (
 )
 
 
-def sanitize_model_text(text: str, *, strip_bare_urls: bool = False) -> str:
-    """Strip markdown images, unwrap markdown links, block dangerous URI schemes,
-    and optionally remove bare http(s)/www URLs (used on chat paths).
-    """
+_CODE_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
+
+_SELECTION_EXPLANATION_FALLBACK = "Explanation unavailable for the selected text."
+_DOCUMENT_ANSWER_FALLBACK = "No grounded answer could be generated."
+
+
+def _sanitize_prose_segment(text: str, *, strip_bare_urls: bool) -> str:
     if not text:
         return ""
 
@@ -49,7 +52,34 @@ def sanitize_model_text(text: str, *, strip_bare_urls: bool = False) -> str:
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip()
+    return cleaned
+
+
+def sanitize_model_text(text: str, *, strip_bare_urls: bool = False) -> str:
+    """Strip markdown images, unwrap markdown links, block dangerous URI schemes,
+    and optionally remove bare http(s)/www URLs (used on chat paths).
+
+    Fenced and inline code spans are preserved untouched so bare URLs and `//`
+    inside code snippets are not corrupted.
+    """
+    if not text:
+        return ""
+
+    parts = _CODE_SPAN_RE.split(text)
+    if len(parts) == 1:
+        return _sanitize_prose_segment(parts[0], strip_bare_urls=strip_bare_urls).strip()
+
+    sanitized_parts: list[str] = []
+    for index, part in enumerate(parts):
+        if index % 2 == 1:
+            sanitized_parts.append(part)
+        else:
+            sanitized_parts.append(
+                _sanitize_prose_segment(part, strip_bare_urls=strip_bare_urls)
+            )
+    joined = "".join(sanitized_parts)
+    joined = re.sub(r"\n{3,}", "\n\n", joined)
+    return joined.strip()
 
 
 def validate_summary(raw: ComprehensiveSummary) -> DomainSummary:
@@ -107,11 +137,17 @@ def validate_quiz(raw_quiz: list[QuizQuestionPayload]) -> list[DomainQuizQuestio
 
 
 def validate_selection_explanation(raw: SelectionExplanation) -> SelectionExplanation:
-    """Sanitize structured selection/note explanation outputs for defense in depth."""
+    """Sanitize structured selection/note explanation outputs without raising."""
+    selected_text = sanitize_model_text(raw.selected_text)
+    simplified = (
+        sanitize_model_text(raw.simplified_explanation)
+        or _SELECTION_EXPLANATION_FALLBACK
+    )
+    beginner = sanitize_model_text(raw.beginner_explanation) or simplified
     return SelectionExplanation(
-        selected_text=sanitize_model_text(raw.selected_text),
-        simplified_explanation=sanitize_model_text(raw.simplified_explanation),
-        beginner_explanation=sanitize_model_text(raw.beginner_explanation),
+        selected_text=selected_text,
+        simplified_explanation=simplified,
+        beginner_explanation=beginner,
         example=sanitize_model_text(raw.example),
         related_terms=[
             cleaned
@@ -119,16 +155,19 @@ def validate_selection_explanation(raw: SelectionExplanation) -> SelectionExplan
             if (cleaned := sanitize_model_text(term))
         ],
         suggested_flashcard=SuggestedFlashcard(
-            front=sanitize_model_text(raw.suggested_flashcard.front),
-            back=sanitize_model_text(raw.suggested_flashcard.back),
+            front=sanitize_model_text(raw.suggested_flashcard.front)
+            or selected_text
+            or "Key concept",
+            back=sanitize_model_text(raw.suggested_flashcard.back) or simplified,
         ),
     )
 
 
 def validate_document_question_answer(raw: DocumentQuestionAnswer) -> DocumentQuestionAnswer:
-    """Sanitize structured Ask-AI document Q&A outputs for defense in depth."""
+    """Sanitize structured Ask-AI document Q&A outputs without raising."""
+    answer_text = sanitize_model_text(raw.answer) or _DOCUMENT_ANSWER_FALLBACK
     return DocumentQuestionAnswer(
-        answer=sanitize_model_text(raw.answer),
+        answer=answer_text,
         key_points=[
             cleaned
             for point in raw.key_points
@@ -140,8 +179,8 @@ def validate_document_question_answer(raw: DocumentQuestionAnswer) -> DocumentQu
             if (cleaned := sanitize_model_text(term))
         ],
         suggested_flashcard=SuggestedFlashcard(
-            front=sanitize_model_text(raw.suggested_flashcard.front),
-            back=sanitize_model_text(raw.suggested_flashcard.back),
+            front=sanitize_model_text(raw.suggested_flashcard.front) or "Key concept",
+            back=sanitize_model_text(raw.suggested_flashcard.back) or answer_text,
         ),
         supporting_chunks=[
             SupportingChunk(
