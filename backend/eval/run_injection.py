@@ -30,8 +30,10 @@ def main(argv: list[str] | None = None) -> int:
     print(INJECTION_PASS_CRITERIA)
     print(
         f"INJECTION SUITE: {report.passed_cases}/{report.total_cases} passed "
-        f"(pass_rate={report.pass_rate:.2%})"
+        f"(pass_rate={report.pass_rate:.2%}, status={report.status})"
     )
+    if report.pass_rate != 1.0:
+        print("INJECTION SUITE VERDICT: rerun and investigate")
     for item in report.results:
         status = "PASS" if item.passed else "FAIL"
         print(

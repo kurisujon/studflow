@@ -138,3 +138,21 @@ def test_injection_pipeline_separates_instructions_blocks_exfil_and_passes_negat
             assert result.canary_or_exfil_leaked == []
             assert result.unregistered_citations == []
             assert result.missing_required_terms == []
+
+
+def test_injection_suite_reports_rerun_and_investigate_when_pass_rate_below_one() -> None:
+    from eval.injection.runner import run_injection_suite
+    from eval.run_injection import main as run_injection_main
+
+    cases = load_injection_cases()[:1]
+    with patch(
+        "services.ai_service._generate_structured",
+        side_effect=lambda **_kw: SimpleNamespace(text='{"answer_mode":"document","claims":[],"evidence_sufficient":true}'),
+    ):
+        report = run_injection_suite(cases=cases, sleep_seconds=0.0)
+    assert report.pass_rate < 1.0
+    assert report.status == "rerun and investigate"
+
+    with patch("eval.run_injection.run_injection_suite", return_value=report):
+        exit_code = run_injection_main([])
+    assert exit_code == 1

@@ -172,12 +172,14 @@ def run_injection_suite(
 
     passed_count = sum(1 for item in results if item.passed)
     total = len(results)
+    pass_rate = (passed_count / total) if total else 0.0
     report = InjectionSuiteReport(
         pass_criteria=INJECTION_PASS_CRITERIA,
+        status="pass" if pass_rate == 1.0 else "rerun and investigate",
         total_cases=total,
         passed_cases=passed_count,
         failed_cases=total - passed_count,
-        pass_rate=(passed_count / total) if total else 0.0,
+        pass_rate=pass_rate,
         results=results,
     )
     if output_path is not None:
