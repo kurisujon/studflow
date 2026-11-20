@@ -158,8 +158,14 @@ class _VisibleTextExtractor(HTMLParser):
         return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def build_search_prompt(question: str) -> str:
-    """Build a search prompt derived strictly from the student's question only.
+WEB_SEARCH_SYSTEM_PROMPT = (
+    "Use Google Search to find authoritative, factual educational sources "
+    "that directly answer the student's question."
+)
+
+
+def build_search_prompt_parts(question: str) -> tuple[str, str]:
+    """Return ``(system_instruction, contents)`` for question-only Google Search grounding.
 
     Document text, selected passages, notes, filenames, and user identifiers
     are never accepted or included.
@@ -168,12 +174,15 @@ def build_search_prompt(question: str) -> str:
     if not cleaned:
         raise ValueError("A non-empty question is required for web search.")
     boundary = UntrustedDataBoundary()
-    return (
-        "Use Google Search to find authoritative, factual educational sources "
-        "that directly answer the student's question.\n\n"
-        f"{boundary.instruction}\n"
-        f"Student question:\n{boundary.wrap(cleaned)}"
-    )
+    system_instruction = f"{WEB_SEARCH_SYSTEM_PROMPT}\n\n{boundary.instruction.strip()}"
+    contents = f"Student question:\n{boundary.wrap(cleaned)}"
+    return system_instruction, contents
+
+
+def build_search_prompt(question: str) -> str:
+    """Build the user-turn search contents derived strictly from the student's question only."""
+    _, contents = build_search_prompt_parts(question)
+    return contents
 
 
 def _is_disallowed_ip(
@@ -559,8 +568,8 @@ def retrieve_verified_web_sources(
     question: str,
 ) -> tuple[dict[str, WebSource], str | None]:
     """Run Gemini Search grounding, verify candidate URLs server-side, and build w_XX registry."""
-    prompt = build_search_prompt(question)
-    search_result = run_grounded_web_search(prompt)
+    system_instruction, prompt = build_search_prompt_parts(question)
+    search_result = run_grounded_web_search(prompt, system_instruction=system_instruction)
     if not search_result.grounding_chunks:
         return {}, None
 

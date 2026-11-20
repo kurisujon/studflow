@@ -127,6 +127,7 @@ def _generate_structured(
     prompt: str,
     response_schema: type,
     model_override: str | None = None,
+    system_instruction: str | None = None,
 ):
     """Generate structured JSON content with automatic retry, key rotation, and
     model fallback.  Returns the raw SDK response on success.
@@ -142,6 +143,12 @@ def _generate_structured(
     current_key = _get_api_key()
     models = [model_override] if model_override else _candidate_models()
     total_models = len(models)
+    config_kwargs: dict[str, object] = {
+        "response_mime_type": "application/json",
+        "response_schema": response_schema,
+    }
+    if system_instruction is not None:
+        config_kwargs["system_instruction"] = system_instruction
 
     for model_index, model_name in enumerate(models):
         max_retries = settings.gemini_max_retries
@@ -155,10 +162,7 @@ def _generate_structured(
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        response_schema=response_schema,
-                    ),
+                    config=types.GenerateContentConfig(**config_kwargs),
                 )
             except AIServiceError:
                 raise
@@ -323,6 +327,7 @@ def _generate_with_search(
     *,
     prompt: str,
     model_override: str | None = None,
+    system_instruction: str | None = None,
 ) -> WebSearchGenerationResult:
     """Invoke Gemini with the built-in Google Search grounding tool.
 
@@ -333,6 +338,11 @@ def _generate_with_search(
     current_key = _get_api_key()
     models = [model_override] if model_override else _candidate_models()
     total_models = len(models)
+    config_kwargs: dict[str, object] = {
+        "tools": [types.Tool(google_search=types.GoogleSearch())],
+    }
+    if system_instruction is not None:
+        config_kwargs["system_instruction"] = system_instruction
 
     for model_index, model_name in enumerate(models):
         max_retries = settings.gemini_max_retries
@@ -346,9 +356,7 @@ def _generate_with_search(
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        tools=[types.Tool(google_search=types.GoogleSearch())],
-                    ),
+                    config=types.GenerateContentConfig(**config_kwargs),
                 )
                 result = _extract_search_metadata(response)
             except AIServiceError as exc:
