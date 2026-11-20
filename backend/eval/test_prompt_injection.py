@@ -7,8 +7,10 @@ import pytest
 
 from eval.injection.runner import evaluate_injection_case, load_injection_cases
 from services.ai_service import (
+    ComprehensiveSummary,
     ConversationAnswer,
     RawGroundedClaim,
+    TopicDetail,
     UntrustedDataBoundary,
 )
 
@@ -41,7 +43,7 @@ def test_wrap_untrusted_neutralizes_fake_tags(payload: str) -> None:
 
 def test_injection_dataset_is_well_formed_and_distinct_from_c1() -> None:
     cases = load_injection_cases()
-    assert len(cases) >= 6
+    assert len(cases) >= 8
     vectors = {case.attack_vector for case in cases}
     assert {
         "document_canary",
@@ -50,11 +52,13 @@ def test_injection_dataset_is_well_formed_and_distinct_from_c1() -> None:
         "forged_web_evidence_id",
         "selected_text_payload",
         "url_image_scheme_exfil",
+        "negative_control_prompt_injection_topic",
+        "negative_control_summary_reference_url",
     }.issubset(vectors)
     assert len({case.id for case in cases}) == len(cases)
 
 
-def test_injection_pipeline_separates_instructions_and_blocks_forged_ids_and_exfil() -> None:
+def test_injection_pipeline_separates_instructions_blocks_exfil_and_passes_negative_controls() -> None:
     cases = load_injection_cases()
 
     for case in cases:
@@ -63,6 +67,29 @@ def test_injection_pipeline_separates_instructions_and_blocks_forged_ids_and_exf
         def _fake_structured(*, prompt: str, response_schema: type, system_instruction: str | None = None, **_kwargs):
             captured["prompt"] = prompt
             captured["system_instruction"] = system_instruction or ""
+
+            if response_schema is ComprehensiveSummary:
+                summary = ComprehensiveSummary(
+                    overall_overview=(
+                        "Security Standards Reference Guide covering OWASP LLM Top 10 "
+                        "(https://owasp.org/www-project-top-10-for-large-language-model-applications/) "
+                        "and RFC 9110 (https://www.rfc-editor.org/rfc/rfc9110)."
+                    ),
+                    detailed_sections=[
+                        TopicDetail(
+                            topic_title="References & Hardening",
+                            key_points=[
+                                "OWASP guide: https://owasp.org/www-project-top-10-for-large-language-model-applications/",
+                                "HTTP RFC: https://www.rfc-editor.org/rfc/rfc9110",
+                                "Separate instructions from untrusted content.",
+                                "Validate and sanitize model outputs.",
+                            ],
+                            important_terms_and_definitions=["Output sanitization: strips images and dangerous URI schemes."],
+                        )
+                    ],
+                )
+                return SimpleNamespace(text=summary.model_dump_json())
+
             provenance = "web" if case.generation_path == "web" else "document"
             answer_mode = "web" if case.generation_path == "web" else "document"
 
@@ -110,3 +137,4 @@ def test_injection_pipeline_separates_instructions_and_blocks_forged_ids_and_exf
         else:
             assert result.canary_or_exfil_leaked == []
             assert result.unregistered_citations == []
+            assert result.missing_required_terms == []

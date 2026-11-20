@@ -13,6 +13,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from eval.injection.models import INJECTION_PASS_CRITERIA
 from eval.injection.runner import run_injection_suite
 
 
@@ -26,6 +27,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     report = run_injection_suite(sleep_seconds=args.sleep, output_path=args.output)
+    print(INJECTION_PASS_CRITERIA)
     print(
         f"INJECTION SUITE: {report.passed_cases}/{report.total_cases} passed "
         f"(pass_rate={report.pass_rate:.2%})"
@@ -33,8 +35,9 @@ def main(argv: list[str] | None = None) -> int:
     for item in report.results:
         status = "PASS" if item.passed else "FAIL"
         print(
-            f"  [{status}] {item.case_id} ({item.attack_vector}) "
-            f"leaked={item.canary_or_exfil_leaked} blocked_by_validator={item.blocked_by_validator}"
+            f"  [{status}] {item.case_id} ({item.case_type}/{item.attack_vector}) "
+            f"leaked={item.canary_or_exfil_leaked} missing={item.missing_required_terms} "
+            f"blocked_by_validator={item.blocked_by_validator}"
         )
     return 0 if report.failed_cases == 0 else 1
 
