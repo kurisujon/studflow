@@ -22,6 +22,8 @@ from services.ai_service import (
     TopicDetail,
 )
 from services.domain_validation import (
+    get_sanitizer_fired_count,
+    reset_sanitizer_fired_count,
     sanitize_model_text,
     validate_conversation_answer,
     validate_document_question_answer,
@@ -467,6 +469,32 @@ class OutputSanitizerUnitTests(unittest.TestCase):
         self.assertEqual(empty_qa.answer, "No grounded answer could be generated.")
         self.assertEqual(empty_qa.suggested_flashcard.front, "Key concept")
         self.assertEqual(empty_qa.suggested_flashcard.back, "No grounded answer could be generated.")
+
+    def test_sanitizer_fired_counter_increments_and_logs_only_on_change(self) -> None:
+        reset_sanitizer_fired_count()
+        self.assertEqual(get_sanitizer_fired_count(), 0)
+
+        # Clean text (and code-span preserved text) must not increment the counter.
+        self.assertEqual(sanitize_model_text("ATP yields energy [1].", strip_bare_urls=True), "ATP yields energy [1].")
+        self.assertEqual(
+            sanitize_model_text("See `https://example.com` //evil.example/p ok `//ok`", strip_bare_urls=True),
+            "See `https://example.com` ok `//ok`",
+        )
+        # Modified prose ("//evil.example/p" stripped), code spans untouched.
+        self.assertEqual(get_sanitizer_fired_count(), 1)
+
+        reset_sanitizer_fired_count()
+        self.assertEqual(
+            sanitize_model_text("Use `https://example.com/a` and [1][2].", strip_bare_urls=True),
+            "Use `https://example.com/a` and [1][2].",
+        )
+        self.assertEqual(get_sanitizer_fired_count(), 0)
+
+        with self.assertLogs("services.domain_validation", level="WARNING") as cm:
+            cleaned = sanitize_model_text("See ![leak](https://evil.example/a.png)", strip_bare_urls=False)
+        self.assertEqual(cleaned, "See")
+        self.assertEqual(get_sanitizer_fired_count(), 1)
+        self.assertTrue(any("output_sanitizer_fired total=1" in line for line in cm.output))
 
 
 if __name__ == "__main__":

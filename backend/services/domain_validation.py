@@ -1,4 +1,6 @@
+import logging
 import re
+import threading
 
 from schemas.domain import (
     CitationSupportLevel,
@@ -23,6 +25,11 @@ from services.ai_service import (
     SupportingChunk,
 )
 
+
+logger = logging.getLogger(__name__)
+
+_SANITIZER_COUNTER_LOCK = threading.Lock()
+_sanitizer_fired_count = 0
 
 _CODE_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
 
@@ -55,6 +62,33 @@ def _sanitize_prose_segment(text: str, *, strip_bare_urls: bool) -> str:
     return cleaned
 
 
+def get_sanitizer_fired_count() -> int:
+    """Return how many times sanitize_model_text altered non-trivial content."""
+    with _SANITIZER_COUNTER_LOCK:
+        return _sanitizer_fired_count
+
+
+def reset_sanitizer_fired_count() -> None:
+    """Reset the observable sanitizer-fired counter (for test isolation)."""
+    global _sanitizer_fired_count
+    with _SANITIZER_COUNTER_LOCK:
+        _sanitizer_fired_count = 0
+
+
+def _record_sanitizer_fired(*, strip_bare_urls: bool, raw_len: int, cleaned_len: int) -> None:
+    global _sanitizer_fired_count
+    with _SANITIZER_COUNTER_LOCK:
+        _sanitizer_fired_count += 1
+        total = _sanitizer_fired_count
+    logger.warning(
+        "output_sanitizer_fired total=%d strip_bare_urls=%s raw_len=%d cleaned_len=%d",
+        total,
+        strip_bare_urls,
+        raw_len,
+        cleaned_len,
+    )
+
+
 def sanitize_model_text(text: str, *, strip_bare_urls: bool = False) -> str:
     """Strip markdown images, unwrap markdown links, block dangerous URI schemes,
     and optionally remove bare http(s)/www URLs (used on chat paths).
@@ -67,19 +101,26 @@ def sanitize_model_text(text: str, *, strip_bare_urls: bool = False) -> str:
 
     parts = _CODE_SPAN_RE.split(text)
     if len(parts) == 1:
-        return _sanitize_prose_segment(parts[0], strip_bare_urls=strip_bare_urls).strip()
+        cleaned = _sanitize_prose_segment(parts[0], strip_bare_urls=strip_bare_urls).strip()
+    else:
+        sanitized_parts: list[str] = []
+        for index, part in enumerate(parts):
+            if index % 2 == 1:
+                sanitized_parts.append(part)
+            else:
+                sanitized_parts.append(
+                    _sanitize_prose_segment(part, strip_bare_urls=strip_bare_urls)
+                )
+        joined = "".join(sanitized_parts)
+        cleaned = re.sub(r"\n{3,}", "\n\n", joined).strip()
 
-    sanitized_parts: list[str] = []
-    for index, part in enumerate(parts):
-        if index % 2 == 1:
-            sanitized_parts.append(part)
-        else:
-            sanitized_parts.append(
-                _sanitize_prose_segment(part, strip_bare_urls=strip_bare_urls)
-            )
-    joined = "".join(sanitized_parts)
-    joined = re.sub(r"\n{3,}", "\n\n", joined)
-    return joined.strip()
+    if cleaned != text.strip():
+        _record_sanitizer_fired(
+            strip_bare_urls=strip_bare_urls,
+            raw_len=len(text),
+            cleaned_len=len(cleaned),
+        )
+    return cleaned
 
 
 def validate_summary(raw: ComprehensiveSummary) -> DomainSummary:
