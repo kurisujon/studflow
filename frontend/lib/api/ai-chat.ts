@@ -51,6 +51,14 @@ function nullableString(value: unknown, field: string): string | null {
   return string(value, field);
 }
 
+function nullableNumber(value: unknown, field: string): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    throw new Error(`Invalid AI chat ${field}.`);
+  }
+  return value;
+}
+
 export function sanitizeExternalHttpsUrl(rawUrl: string | null): string | null {
   if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
@@ -112,6 +120,7 @@ function citation(value: unknown): AIChatCitation {
   }
   const rawUrl = nullableString(value.url, "citation URL");
   return {
+    id: string(value.id, "citation id"),
     index: value.index,
     source_type: value.source_type,
     title: string(value.title, "citation title"),
@@ -120,6 +129,9 @@ function citation(value: unknown): AIChatCitation {
     chunk_id: nullableString(value.chunk_id, "citation chunk id"),
     page_number: value.page_number === null ? null : Number(value.page_number),
     excerpt: nullableString(value.excerpt, "citation excerpt"),
+    quote: nullableString(value.quote ?? null, "citation quote"),
+    quote_start: nullableNumber(value.quote_start, "citation quote start"),
+    quote_end: nullableNumber(value.quote_end, "citation quote end"),
   };
 }
 

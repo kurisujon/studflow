@@ -12,6 +12,7 @@ from core.database import get_session
 from schemas.ai_chat import (
     AICapabilitiesResponse,
     ChatAnswer,
+    CitationPassageResponse,
     ConversationListResponse,
     ConversationResponse,
     CreateConversationRequest,
@@ -20,6 +21,7 @@ from schemas.ai_chat import (
     UpdateConversationRequest,
 )
 from services.ai_chat import (
+    CitationNotFoundError,
     ConcurrentConversationUpdateError,
     ConversationNotFoundError,
     DocumentNotReadyError,
@@ -29,6 +31,7 @@ from services.ai_chat import (
     WebGroundingRateLimitedError,
     create_conversation,
     delete_conversation,
+    get_citation_passage,
     get_owned_conversation,
     list_conversations,
     list_messages,
@@ -206,6 +209,28 @@ def get_ai_capabilities(
         web_grounding_enabled=settings.web_grounding_enabled,
         web_grounding_daily_limit=settings.web_grounding_daily_limit,
     )
+
+
+@router.get(
+    "/citations/{citation_id}/passage",
+    response_model=CitationPassageResponse,
+)
+def get_ai_citation_passage(
+    citation_id: uuid.UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> CitationPassageResponse:
+    try:
+        return get_citation_passage(
+            session,
+            citation_id=citation_id,
+            clerk_user_id=current_user.clerk_user_id,
+        )
+    except CitationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Citation passage not found.",
+        ) from exc
 
 
 @router.post(

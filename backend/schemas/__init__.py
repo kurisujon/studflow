@@ -9,6 +9,7 @@ from schemas.ai_history import (
 )
 from schemas.ai_chat import (
     ChatAnswer,
+    CitationPassageResponse,
     CitationResponse,
     ConversationListResponse,
     ConversationResponse,
@@ -21,6 +22,7 @@ from schemas.ai_chat import (
 
 __all__ = [
     "ChatAnswer",
+    "CitationPassageResponse",
     "CitationResponse",
     "ConversationListResponse",
     "ConversationResponse",

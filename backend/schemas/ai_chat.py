@@ -56,6 +56,7 @@ class ConversationListResponse(BaseModel):
 
 
 class CitationResponse(BaseModel):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4)
     index: int = Field(ge=1)
     source_type: CitationSourceType
     title: str
@@ -64,6 +65,28 @@ class CitationResponse(BaseModel):
     chunk_id: uuid.UUID | None = None
     page_number: int | None = Field(default=None, ge=1)
     excerpt: str | None = None
+    quote: str | None = None
+    quote_start: int | None = Field(default=None, ge=0)
+    quote_end: int | None = Field(default=None, gt=0)
+
+
+class CitationPassageResponse(BaseModel):
+    citation_id: uuid.UUID
+    document_id: uuid.UUID | None = None
+    chunk_id: uuid.UUID | None = None
+    title: str
+    page_number: int | None = Field(default=None, ge=1)
+    order_index: int | None = Field(default=None, ge=0)
+    content: str
+    content_start: int = Field(ge=0)
+    content_end: int = Field(ge=0)
+    has_more_before: bool = False
+    has_more_after: bool = False
+    quote: str | None = None
+    quote_start: int | None = Field(default=None, ge=0)
+    quote_end: int | None = Field(default=None, gt=0)
+    stale: bool = False
+    note: str | None = None
 
 
 class MessageResponse(BaseModel):
