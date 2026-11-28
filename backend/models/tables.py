@@ -599,6 +599,15 @@ class AIMessageCitation(SQLModel, table=True):
             "page_number IS NULL OR page_number > 0",
             name="ck_ai_message_citations_positive_page",
         ),
+        CheckConstraint(
+            "(quote IS NULL AND quote_start IS NULL AND quote_end IS NULL) "
+            "OR (quote IS NOT NULL AND quote_start IS NOT NULL AND quote_end IS NOT NULL)",
+            name="ck_ai_message_citations_quote_fields_all_or_none",
+        ),
+        CheckConstraint(
+            "quote_start IS NULL OR (quote_start >= 0 AND quote_end > quote_start)",
+            name="ck_ai_message_citations_quote_range",
+        ),
         UniqueConstraint(
             "message_id",
             "citation_index",
@@ -638,5 +647,8 @@ class AIMessageCitation(SQLModel, table=True):
     )
     page_number: Optional[int] = Field(default=None, ge=1, nullable=True)
     excerpt: Optional[str] = Field(default=None, nullable=True)
+    quote: Optional[str] = Field(default=None, nullable=True)
+    quote_start: Optional[int] = Field(default=None, ge=0, nullable=True)
+    quote_end: Optional[int] = Field(default=None, gt=0, nullable=True)
 
     message: Optional[AIMessage] = Relationship(back_populates="citations")

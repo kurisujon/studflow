@@ -18,11 +18,13 @@ from models.tables import (
     AIMessage,
     AIMessageCitation,
     Document,
+    DocumentChunk,
     DocumentStatus,
 )
 from schemas.ai_chat import (
     ChatAnswer,
     ChatAnswerStatus,
+    CitationPassageResponse,
     CitationResponse,
     ConversationResponse,
     MessageResponse,
@@ -53,10 +55,16 @@ MIXED_SOURCE_UNVERIFIED_NOTICE = (
     "I couldn't verify the source-specific part from the retrieved document evidence."
 )
 DELETED_CONVERSATION_PREFIX = "__deleted__:"
+PASSAGE_WINDOW_RADIUS = 1200
+PASSAGE_REINDEXED_NOTE = "Source was re-indexed."
 
 
 class ConversationNotFoundError(Exception):
     """Raised when a conversation or document is absent or not owned by the caller."""
+
+
+class CitationNotFoundError(Exception):
+    """Raised when a document citation is absent, deleted, or not owned by the caller."""
 
 
 class DocumentNotReadyError(Exception):
@@ -299,6 +307,7 @@ def delete_conversation(
 
 def _citation_response(citation: AIMessageCitation) -> CitationResponse:
     return CitationResponse(
+        id=citation.id,
         index=citation.citation_index,
         source_type=citation.source_type,
         title=citation.title,
@@ -307,6 +316,132 @@ def _citation_response(citation: AIMessageCitation) -> CitationResponse:
         chunk_id=citation.chunk_id,
         page_number=citation.page_number,
         excerpt=citation.excerpt,
+        quote=citation.quote,
+        quote_start=citation.quote_start,
+        quote_end=citation.quote_end,
+    )
+
+
+def get_citation_passage(
+    session: Session,
+    *,
+    citation_id: uuid.UUID,
+    clerk_user_id: str,
+) -> CitationPassageResponse:
+    """Return a ±1,200-char passage window around a document citation quote.
+
+    Soft-deleted conversations (title prefixed with '__deleted__:') are treated
+    as not found (404), consistent with get_owned_conversation and list_messages.
+    """
+    statement = (
+        select(AIMessageCitation, AIConversation)
+        .join(AIMessage, AIMessage.id == AIMessageCitation.message_id)
+        .join(AIConversation, AIConversation.id == AIMessage.conversation_id)
+        .where(AIMessageCitation.id == citation_id)
+        .where(AIConversation.clerk_user_id == clerk_user_id)
+        .where(_active_conversation_title_clause())
+    )
+    row = session.exec(statement).first()
+    if row is None:
+        raise CitationNotFoundError
+
+    citation, conversation = row
+    if (
+        conversation.title is not None
+        and conversation.title.startswith(DELETED_CONVERSATION_PREFIX)
+    ):
+        raise CitationNotFoundError
+    if citation.source_type != "document":
+        raise CitationNotFoundError
+
+    document = (
+        session.get(Document, citation.document_id)
+        if citation.document_id is not None
+        else None
+    )
+    chunk = (
+        session.get(DocumentChunk, citation.chunk_id)
+        if citation.chunk_id is not None
+        else None
+    )
+
+    if chunk is None:
+        fallback_content = citation.excerpt or ""
+        return CitationPassageResponse(
+            citation_id=citation.id,
+            document_id=citation.document_id,
+            chunk_id=None,
+            title=citation.title,
+            page_number=citation.page_number,
+            order_index=None,
+            content=fallback_content,
+            content_start=0,
+            content_end=len(fallback_content),
+            has_more_before=False,
+            has_more_after=False,
+            quote=citation.quote,
+            quote_start=None,
+            quote_end=None,
+            stale=True,
+            note=PASSAGE_REINDEXED_NOTE,
+        )
+
+    is_stale = (
+        document is None
+        or chunk.index_generation != document.active_index_generation
+    )
+    page_number = (
+        chunk.page_number if chunk.page_number is not None else citation.page_number
+    )
+
+    has_valid_quote = (
+        citation.quote is not None
+        and citation.quote_start is not None
+        and citation.quote_end is not None
+        and 0 <= citation.quote_start < citation.quote_end <= len(chunk.content)
+    )
+    if not has_valid_quote:
+        excerpt_only = citation.excerpt if citation.excerpt is not None else chunk.content
+        return CitationPassageResponse(
+            citation_id=citation.id,
+            document_id=citation.document_id,
+            chunk_id=chunk.id,
+            title=citation.title,
+            page_number=page_number,
+            order_index=chunk.order_index,
+            content=excerpt_only,
+            content_start=0,
+            content_end=len(excerpt_only),
+            has_more_before=False,
+            has_more_after=False,
+            quote=None,
+            quote_start=None,
+            quote_end=None,
+            stale=is_stale,
+            note=None,
+        )
+
+    assert citation.quote_start is not None and citation.quote_end is not None
+    window_start = max(0, citation.quote_start - PASSAGE_WINDOW_RADIUS)
+    window_end = min(len(chunk.content), citation.quote_end + PASSAGE_WINDOW_RADIUS)
+    window_content = chunk.content[window_start:window_end]
+    return CitationPassageResponse(
+        citation_id=citation.id,
+        document_id=citation.document_id,
+        chunk_id=chunk.id,
+        title=citation.title,
+        page_number=page_number,
+        order_index=chunk.order_index,
+        content=window_content,
+        content_start=window_start,
+        content_end=window_end,
+        has_more_before=window_start > 0,
+        has_more_after=window_end < len(chunk.content),
+        quote=citation.quote,
+        quote_start=citation.quote_start - window_start,
+        quote_end=citation.quote_end - window_start,
+        stale=is_stale,
+        note=None,
     )
 
 
@@ -885,6 +1020,7 @@ def _build_citation_payloads(
             chunk = source_registry[eid]
             payloads.append(
                 CitationResponse(
+                    id=uuid.uuid4(),
                     index=index,
                     source_type="document",
                     title=document_title,
@@ -902,6 +1038,7 @@ def _build_citation_payloads(
             web_src = web_registry[eid]
             payloads.append(
                 CitationResponse(
+                    id=uuid.uuid4(),
                     index=index,
                     source_type="web",
                     title=web_src.title,
@@ -1054,6 +1191,7 @@ def _persist_conversation_turn(
             for citation in citation_payloads:
                 session.add(
                     AIMessageCitation(
+                        id=citation.id,
                         message_id=assistant_message_id,
                         citation_index=citation.index,
                         source_type=citation.source_type,
@@ -1063,6 +1201,9 @@ def _persist_conversation_turn(
                         chunk_id=citation.chunk_id,
                         page_number=citation.page_number,
                         excerpt=citation.excerpt,
+                        quote=citation.quote,
+                        quote_start=citation.quote_start,
+                        quote_end=citation.quote_end,
                     )
                 )
             conversation.updated_at = datetime.now(timezone.utc)

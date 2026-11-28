@@ -21,6 +21,13 @@ The release must preserve the container identities and mounts of `caddy`, `postg
 
 The API and worker must remain on the same immutable backend digest. A rollback always treats frontend plus the backend/worker pair as one compatible application set.
 
+## Schema-migration release path
+
+Releases that modify `backend/alembic`, `backend/models/tables.py`, or shared backend/frontend contracts are intentionally blocked from the migration-free `Application production release` fast path. For schema-migration releases:
+
+1. Run the Alembic migration **before** deploying or restarting the updated `backend`, `worker`, or `frontend` application containers (`scripts/deploy.sh` runs `alembic upgrade head` against PostgreSQL before `docker compose up -d`; operator-managed production upgrades execute `alembic upgrade head` under the privileged `MIGRATION_DATABASE_URL` before switching application images).
+2. Keep migrations additive and nullable (or safe for the currently running release) when possible, and verify `app_user` RLS/table privileges before starting application traffic on the new schema.
+
 ## Protected production environment
 
 The GitHub environment named `production` must:

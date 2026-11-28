@@ -17,6 +17,7 @@ export type AIConversation = {
 };
 
 export type AIChatCitation = {
+  id: string;
   index: number;
   source_type: "document" | "web";
   title: string;
@@ -25,6 +26,28 @@ export type AIChatCitation = {
   chunk_id: string | null;
   page_number: number | null;
   excerpt: string | null;
+  quote: string | null;
+  quote_start: number | null;
+  quote_end: number | null;
+};
+
+export type AICitationPassage = {
+  citation_id: string;
+  document_id: string | null;
+  chunk_id: string | null;
+  title: string;
+  page_number: number | null;
+  order_index: number | null;
+  content: string;
+  content_start: number;
+  content_end: number;
+  has_more_before: boolean;
+  has_more_after: boolean;
+  quote: string | null;
+  quote_start: number | null;
+  quote_end: number | null;
+  stale: boolean;
+  note: string | null;
 };
 
 export type AIChatMessage = {

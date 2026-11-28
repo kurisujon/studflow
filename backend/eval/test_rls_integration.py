@@ -4,11 +4,15 @@ import uuid
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import delete, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session
 
+from core.auth import CurrentUser, get_current_user
 from core.database import engine, tenant_session
+from main import app
+from services.ai_chat import delete_conversation
 from core.task_provenance import HEADER_TENANT, build_task_headers
 from models.tables import (
     AIConversation,
@@ -171,3 +175,130 @@ def test_background_task_provenance_cannot_select_another_tenant() -> None:
         result = process_document_task.apply(args=arguments, headers=forged_headers, throw=False)
     assert result.failed()
     pipeline.assert_not_called()
+
+
+def test_citation_quote_constraints_and_passage_rls_returns_404_for_other_user() -> None:
+    user_a = f"user_a_{uuid.uuid4()}"
+    user_b = f"user_b_{uuid.uuid4()}"
+    doc_id, chunk_id, conv_id, msg_id, citation_id = (uuid.uuid4() for _ in range(5))
+    quote_text = "Cellular respiration converts glucose into ATP."
+    chunk_text = f"Intro context. {quote_text} Closing context."
+    quote_start = chunk_text.index(quote_text)
+    quote_end = quote_start + len(quote_text)
+
+    with tenant_session(user_a) as session:
+        session.add(_document(doc_id, user_a, "respiration.pdf"))
+        session.add(
+            DocumentChunk(
+                id=chunk_id,
+                document_id=doc_id,
+                content=chunk_text,
+                page_number=4,
+                order_index=0,
+            )
+        )
+        session.add(
+            AIConversation(
+                id=conv_id,
+                clerk_user_id=user_a,
+                document_id=doc_id,
+                title="Respiration",
+            )
+        )
+        session.add(
+            AIMessage(
+                id=msg_id,
+                conversation_id=conv_id,
+                role="assistant",
+                content="ATP is produced [1].",
+                sequence_number=1,
+            )
+        )
+        session.flush()
+        session.add(
+            AIMessageCitation(
+                id=citation_id,
+                message_id=msg_id,
+                document_id=doc_id,
+                chunk_id=chunk_id,
+                citation_index=1,
+                source_type="document",
+                title="respiration.pdf",
+                page_number=4,
+                excerpt=chunk_text,
+                quote=quote_text,
+                quote_start=quote_start,
+                quote_end=quote_end,
+            )
+        )
+        session.commit()
+
+        # Partial quote fields violate both-or-neither constraint
+        session.add(
+            AIMessageCitation(
+                message_id=msg_id,
+                document_id=doc_id,
+                chunk_id=chunk_id,
+                citation_index=2,
+                source_type="document",
+                title="respiration.pdf",
+                quote="partial",
+                quote_start=None,
+                quote_end=None,
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
+        # Inverted quote range violates range constraint
+        session.add(
+            AIMessageCitation(
+                message_id=msg_id,
+                document_id=doc_id,
+                chunk_id=chunk_id,
+                citation_index=3,
+                source_type="document",
+                title="respiration.pdf",
+                quote="bad range",
+                quote_start=10,
+                quote_end=5,
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
+    client = TestClient(app)
+    try:
+        # User A receives 200 with passage + matching quote slice
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+            clerk_user_id=user_a,
+            email="usera@example.com",
+        )
+        resp_a = client.get(f"/api/ai/citations/{citation_id}/passage")
+        assert resp_a.status_code == 200
+        body = resp_a.json()
+        assert body["citation_id"] == str(citation_id)
+        assert body["stale"] is False
+        assert body["content"][body["quote_start"] : body["quote_end"]] == quote_text
+
+        # User B receives 404 under Postgres RLS
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+            clerk_user_id=user_b,
+            email="userb@example.com",
+        )
+        resp_b = client.get(f"/api/ai/citations/{citation_id}/passage")
+        assert resp_b.status_code == 404
+
+        # Soft-deleting conversation also returns 404 for User A
+        with tenant_session(user_a) as session:
+            delete_conversation(session, conversation_id=conv_id, clerk_user_id=user_a)
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+            clerk_user_id=user_a,
+            email="usera@example.com",
+        )
+        resp_deleted = client.get(f"/api/ai/citations/{citation_id}/passage")
+        assert resp_deleted.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
