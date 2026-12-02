@@ -6,6 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
@@ -27,8 +28,10 @@ from schemas.ai_chat import (
     CitationPassageResponse,
     CitationResponse,
     ConversationResponse,
+    InteractionMode,
     MessageResponse,
     RetrievalMode,
+    TutorMetadataResponse,
 )
 from services.ai_service import (
     AIServiceError,
@@ -90,6 +93,10 @@ class UnsupportedRetrievalModeError(Exception):
 
 class WebGroundingDisabledError(UnsupportedRetrievalModeError):
     """Raised when Web or Hybrid retrieval is requested while feature flag is disabled."""
+
+
+class TutorModeDisabledError(Exception):
+    """Temporary fail-closed error in PR-F3.1a before PR-F3.1b wires Tutor mode."""
 
 
 class WebGroundingRateLimitedError(Exception):
@@ -493,6 +500,12 @@ def list_messages(
             content=message.content,
             selected_text=message.selected_text,
             retrieval_mode=message.retrieval_mode,
+            interaction_mode=message.interaction_mode,
+            tutor_metadata=(
+                TutorMetadataResponse.model_validate(message.tutor_metadata)
+                if message.tutor_metadata is not None
+                else None
+            ),
             suggested_followups=list(message.suggested_followups or []),
             status=ChatAnswerStatus(message.status),
             citations=[
@@ -1121,9 +1134,22 @@ def _persist_conversation_turn(
     citation_payloads: list[CitationResponse],
     effective_followups: list[str],
     message_status: ChatAnswerStatus,
+    interaction_mode: InteractionMode = "explain",
+    tutor_metadata: TutorMetadataResponse | dict[str, Any] | None = None,
     search_attribution_html: str | None = None,
     enforce_web_daily_limit: bool = False,
 ) -> ChatAnswer:
+    serialized_tutor_metadata = (
+        tutor_metadata.model_dump(mode="json")
+        if isinstance(tutor_metadata, TutorMetadataResponse)
+        else tutor_metadata
+    )
+    parsed_tutor_metadata = (
+        TutorMetadataResponse.model_validate(serialized_tutor_metadata)
+        if serialized_tutor_metadata is not None
+        else None
+    )
+
     with _open_session(clerk_user_id) as session:
         # Match document-deletion lock order: document first, then conversation.
         document = _get_owned_document(
@@ -1170,7 +1196,9 @@ def _persist_conversation_turn(
             content=question,
             selected_text=selected_text,
             retrieval_mode=retrieval_mode,
+            interaction_mode=interaction_mode,
             suggested_followups=[],
+            tutor_metadata=None,
             created_at=now,
         )
         assistant_message = AIMessage(
@@ -1180,7 +1208,9 @@ def _persist_conversation_turn(
             role="assistant",
             content=answer_markdown,
             retrieval_mode=retrieval_mode,
+            interaction_mode=interaction_mode,
             suggested_followups=effective_followups,
+            tutor_metadata=serialized_tutor_metadata,
             created_at=now,
         )
         try:
@@ -1223,6 +1253,8 @@ def _persist_conversation_turn(
         citations=citation_payloads,
         suggested_followups=effective_followups,
         status=message_status,
+        interaction_mode=interaction_mode,
+        tutor_metadata=parsed_tutor_metadata,
         search_attribution_html=search_attribution_html,
     )
 
@@ -1234,7 +1266,12 @@ def send_conversation_message(
     question: str,
     selected_text: str | None = None,
     retrieval_mode: RetrievalMode = "document",
+    interaction_mode: InteractionMode = "explain",
 ) -> ChatAnswer:
+    # Temporary fail-closed guard for PR-F3.1a; PR-F3.1b replaces this with
+    # tutor_mode_enabled, retrieval_mode == "document", and server-computed allow_* gates.
+    if interaction_mode == "tutor":
+        raise TutorModeDisabledError
     if retrieval_mode != "document" and not settings.web_grounding_enabled:
         raise WebGroundingDisabledError
 
@@ -1315,6 +1352,7 @@ def send_conversation_message(
             citation_payloads=[],
             effective_followups=[],
             message_status=ChatAnswerStatus.ANSWERED,
+            interaction_mode=interaction_mode,
         )
 
     request_scope = _request_scope(question, current_history)
@@ -1650,6 +1688,7 @@ def send_conversation_message(
         citation_payloads=citation_payloads,
         effective_followups=effective_followups,
         message_status=message_status,
+        interaction_mode=interaction_mode,
         search_attribution_html=search_attribution_html if any(c.source_type == "web" for c in citation_payloads) else None,
         enforce_web_daily_limit=(retrieval_mode != "document" and not document_only),
     )

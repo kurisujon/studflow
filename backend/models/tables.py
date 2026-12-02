@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime, timezone
 from collections.abc import Sequence
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import (
     JSON,
@@ -14,6 +14,7 @@ from sqlalchemy import (
     Index,
     UniqueConstraint,
     bindparam,
+    text,
 )
 from sqlalchemy.types import UserDefinedType
 from sqlmodel import Field, Relationship, SQLModel
@@ -537,6 +538,10 @@ class AIMessage(SQLModel, table=True):
             name="ck_ai_messages_retrieval_mode",
         ),
         CheckConstraint(
+            "interaction_mode IN ('explain', 'tutor')",
+            name="ck_ai_messages_interaction_mode",
+        ),
+        CheckConstraint(
             "status IN ('ANSWERED', 'PARTIALLY_ANSWERED', 'INSUFFICIENT_EVIDENCE', 'OUT_OF_SCOPE', 'FAILED')",
             name="ck_ai_messages_status",
         ),
@@ -570,10 +575,20 @@ class AIMessage(SQLModel, table=True):
     content: str = Field(nullable=False)
     selected_text: Optional[str] = Field(default=None, nullable=True)
     retrieval_mode: str = Field(default="document", max_length=16, nullable=False)
+    interaction_mode: str = Field(
+        default="explain",
+        max_length=16,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'explain'")},
+    )
     status: str = Field(default="ANSWERED", max_length=32, nullable=False)
     suggested_followups: list[str] = Field(
         default_factory=list,
         sa_column=Column(JSON, nullable=False, default=list),
+    )
+    tutor_metadata: Optional[dict[str, Any]] = Field(
+        default=None,
+        sa_column=Column(JSON, nullable=True),
     )
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), sa_column=Column(DateTime(timezone=True), nullable=False))
 

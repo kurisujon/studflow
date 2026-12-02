@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     web_grounding_fetch_timeout_seconds: float = 5.0
     web_grounding_max_response_bytes: int = 524_288
 
+    # Socratic Tutor Mode (Phase F3 — opt-in, disabled by default)
+    tutor_mode_enabled: bool = False
+
     # Long-running document processing
     document_processing_max_retries: int = 3
     celery_task_soft_time_limit: int = 300

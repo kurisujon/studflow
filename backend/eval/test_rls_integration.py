@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import uuid
 from unittest.mock import patch
 
@@ -302,3 +303,124 @@ def test_citation_quote_constraints_and_passage_rls_returns_404_for_other_user()
         assert resp_deleted.status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+def test_ai_messages_tutor_mode_defaults_check_and_rls() -> None:
+    user_a = f"user_a_{uuid.uuid4()}"
+    user_b = f"user_b_{uuid.uuid4()}"
+    doc_id, conv_id, default_msg_id, tutor_msg_id, invalid_msg_id = (
+        uuid.uuid4() for _ in range(5)
+    )
+    tutor_payload = {
+        "stage": "probe",
+        "hint_level": 0,
+        "max_hints": 3,
+        "assessment": None,
+        "target_concept": "Glycolysis ATP yield",
+        "allow_hint": True,
+        "allow_reveal": True,
+        "allow_new_question": True,
+    }
+
+    with tenant_session(user_a) as session:
+        session.add(_document(doc_id, user_a, "glycolysis.pdf"))
+        session.add(
+            AIConversation(
+                id=conv_id,
+                clerk_user_id=user_a,
+                document_id=doc_id,
+                title="Glycolysis",
+            )
+        )
+        session.commit()
+
+        # Omitting interaction_mode in SQL must populate DB server_default 'explain' and NULL tutor_metadata.
+        session.execute(
+            text(
+                "INSERT INTO ai_messages "
+                "(id, conversation_id, sequence_number, role, content, retrieval_mode, status, suggested_followups, created_at) "
+                "VALUES (:id, :conversation_id, 1, 'user', 'What is glycolysis?', 'document', 'ANSWERED', '[]'::json, :created_at)"
+            ),
+            {
+                "id": default_msg_id,
+                "conversation_id": conv_id,
+                "created_at": datetime.now(timezone.utc),
+            },
+        )
+        session.commit()
+
+        default_row = session.execute(
+            text(
+                "SELECT interaction_mode, tutor_metadata "
+                "FROM ai_messages WHERE id = :id"
+            ),
+            {"id": default_msg_id},
+        ).one()
+        assert default_row[0] == "explain"
+        assert default_row[1] is None
+
+        # Valid 'tutor' row with tutor_metadata JSON round-trips intact under user_a.
+        session.add(
+            AIMessage(
+                id=tutor_msg_id,
+                conversation_id=conv_id,
+                sequence_number=2,
+                role="assistant",
+                content="How many net ATP molecules are produced?",
+                retrieval_mode="document",
+                interaction_mode="tutor",
+                status="ANSWERED",
+                suggested_followups=[],
+                tutor_metadata=tutor_payload,
+            )
+        )
+        session.commit()
+        session.expire_all()
+
+        loaded_tutor = session.get(AIMessage, tutor_msg_id)
+        assert loaded_tutor is not None
+        assert loaded_tutor.interaction_mode == "tutor"
+        assert loaded_tutor.tutor_metadata == tutor_payload
+
+        # Invalid interaction_mode violates ck_ai_messages_interaction_mode.
+        session.add(
+            AIMessage(
+                id=invalid_msg_id,
+                conversation_id=conv_id,
+                sequence_number=3,
+                role="assistant",
+                content="Bad mode",
+                retrieval_mode="document",
+                interaction_mode="invalid",
+                status="ANSWERED",
+                suggested_followups=[],
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
+    # Cross-tenant isolation: user_b cannot read, mutate, or insert into user_a's tutor message/conversation.
+    with tenant_session(user_b) as session:
+        assert session.get(AIMessage, tutor_msg_id) is None
+        assert (
+            session.exec(
+                update(AIMessage)
+                .where(AIMessage.id == tutor_msg_id)
+                .values(tutor_metadata={"stage": "reveal"})
+            ).rowcount
+            == 0
+        )
+        session.rollback()
+        session.add(
+            AIMessage(
+                conversation_id=conv_id,
+                sequence_number=4,
+                role="user",
+                content="forged tutor message",
+                interaction_mode="tutor",
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
