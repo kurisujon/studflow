@@ -1,6 +1,6 @@
 # Phase F: Trust and Study-Loop Depth (Spec v4, verified against code)
 
-Status: v4 verified against `main` @ `f0b4948` (2026-11-19); F1.2 URL-policy decision confirmed; F3 section verified against `origin/main` @ `397dd36` (2026-11-26) with human amendments confirmed. Follow the Handoff Rule: check off only what is verified in code.
+Status: v4 verified against `main` @ `f0b4948` (2026-11-19); F1.2 URL-policy decision confirmed; F3 section verified against `origin/main` @ `397dd36` (2026-11-26) with human amendments confirmed; F4 section verified against `origin/main` @ `3eac887` (2026-12-07) with human amendments confirmed. Follow the Handoff Rule: check off only what is verified in code.
 
 Order: Prerequisite, F1 injection hardening, F2 citation Source Passage drawer, F3 tutor mode, F4 FSRS + review log, F5 exam planner.
 
@@ -171,8 +171,109 @@ Verified against `origin/main` @ `397dd36`.
 
 ---
 
-## F4 and F5 (outline)
+## F4: FSRS scheduling + review log
 
-**F4 FSRS + review log.** `UserPreferences.daily_review_goal` and `sm2_aggressiveness` are saved-only today (`settings-form.tsx:68-71`), so this extends cleanly. Add `flashcard_reviews` (card, rating, timestamps, scheduled days, stability, difficulty, state) following the 1-hop-via-documents RLS pattern, add it to `RUNTIME_TABLES`, run FSRS in shadow beside SM-2, then switch per user. Schema-migration release path.
+Verified against `origin/main` @ `3eac887`.
+
+**Sequencing & Release Path:** F4's Alembic migration chains after **F3.1a's revision** (`down_revision = "20261201_0001"`, merged on `3eac887`). F4 is **independent of F1, F2-B/C, and F3.1b/F3.2** (zero overlap with prompt/AI-chat services) and serves as the upstream enabler for **F5 (Exam planner)**. Ships via the **schema-migration + new-table grant release path** (`.github/workflows/application-release.yml:88-106` guards `backend/alembic`, `backend/models/tables.py`, `backend/core/config.py`, and `backend/schemas/ai_chat.py`).
+
+### Scope & non-goals (confirmed)
+- **Scope:** Pure-Python **FSRS-6** scheduler (`backend/services/fsrs.py`, 21 weights `w[0..20]`, zero new third-party dependencies in `backend/requirements.txt`), immutable append-only `flashcard_reviews` log, additive FSRS columns on `flashcards`, additive scheduler preferences on `user_preferences`, shadow-mode execution beside SM-2, per-user opt-in switch behind two feature flags, dedicated interval preview and review history endpoints, `daily_review_goal` queue cap support, and defensive `commit_and_reassert_rls` hygiene in `backend/services/study_service.py`.
+- **Non-goals (v1):** Per-user FSRS weight optimization / ML fitting; intra-day sub-minute learning-step queues (v1 commits to day-level minimum interval `>= 1` day: `scheduled_days = max(1, round(raw_interval_days))`, `next_review_date = reviewed_at + timedelta(days=scheduled_days)`); exam-date deadline weighting (deferred to F5); removing existing SM-2 columns (`interval`, `repetition`, `easiness_factor`); wiring `flashcard_reviews` into `get_user_stats` streaks in PR-F4.1b (explicitly deferred to optional **PR-F4.1c**, decided after PR-F4.1b).
+
+### FSRS-6 reference pin & feature flags
+- **FSRS-6 (21 weights, `w[0..20]`):** Explicitly pinned to **FSRS-6** (21 parameters `w[0..20]`, adding `w[19]` and optimizable power-law forgetting decay `w[20]` over FSRS-5's 19 parameters `w[0..18]`).
+  - Algorithm specification: `https://github.com/open-spaced-repetition/awesome-fsrs/wiki/The-Algorithm` (FSRS-6 DSR model).
+  - Reference implementation & test suite: `https://github.com/open-spaced-repetition/py-fsrs`.
+  - **Mandatory implementation rule:** PR-F4.1b must copy the 21 default weights and golden reference test vectors directly from a pinned tagged release of `open-spaced-repetition/py-fsrs` (recording the exact release tag and commit SHA in `backend/services/fsrs.py` and `backend/test_fsrs.py`). Never hardcode weights from memory and never generate golden vectors from StudFlow's own implementation.
+- **Feature flags & startup validation (`backend/core/config.py`, `backend/.env.example`):**
+  - `fsrs_shadow_enabled: bool = False` (`FSRS_SHADOW_ENABLED=false`) — enables writing `flashcard_reviews` rows and updating FSRS shadow state columns on `flashcards` during SM-2 reviews.
+  - `fsrs_enabled: bool = False` (`FSRS_ENABLED=false`) — enables per-user switching to `scheduler_algorithm="fsrs"` (promoting FSRS-6 to own `flashcards.next_review_date`).
+  - **Startup validation:** `Settings` `model_validator` (`backend/core/config.py:102-126`) rejects the invalid combination `fsrs_enabled=True` with `fsrs_shadow_enabled=False` at startup with `ValueError("FSRS_ENABLED requires FSRS_SHADOW_ENABLED=true.")`.
+  - PR-F4.1a ships completely inert (both flags `False`); PR-F4.1b ships with both flags `False`, then rolls out in stages: `FSRS_SHADOW_ENABLED=true` first to collect shadow logs beside SM-2, followed by PR-F4.2 frontend QA, then `FSRS_ENABLED=true`.
+
+### F4.1 Data model, RLS, grants, and `study_service.py` finding
+- **New table `flashcard_reviews` (`backend/models/tables.py`, planned Alembic migration):**
+  - `id UUID PRIMARY KEY`
+  - `flashcard_id UUID NOT NULL REFERENCES flashcards(id) ON DELETE CASCADE`
+  - `document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE` (denormalized from `flashcard.document_id` at write time for 1-hop-via-`documents` RLS and F5 per-document queries)
+  - `rating VARCHAR(16) NOT NULL` (`ck_flashcard_reviews_rating`: `rating IN ('again', 'hard', 'good', 'easy')`)
+  - `scheduler_used VARCHAR(16) NOT NULL` (`ck_flashcard_reviews_scheduler_used`: `scheduler_used IN ('sm2', 'fsrs')`)
+  - `reviewed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()` (retain `server_default`)
+  - `elapsed_days FLOAT NOT NULL` (`ck_flashcard_reviews_elapsed_days`: `elapsed_days >= 0`)
+  - `scheduled_days INT NOT NULL` (`ck_flashcard_reviews_scheduled_days`: `scheduled_days >= 1`)
+  - `review_duration_ms INT NULL` (`ck_flashcard_reviews_duration_ms`: `review_duration_ms IS NULL OR (review_duration_ms >= 0 AND review_duration_ms <= 3600000)`)
+  - `state_before VARCHAR(16) NOT NULL` (`ck_flashcard_reviews_state_before`: `state_before IN ('new', 'learning', 'review', 'relearning')`)
+  - `state_after VARCHAR(16) NOT NULL` (`ck_flashcard_reviews_state_after`: `state_after IN ('new', 'learning', 'review', 'relearning')`)
+  - `stability_after FLOAT NULL` (`ck_flashcard_reviews_stability_after`: `stability_after IS NULL OR stability_after > 0`)
+  - `difficulty_after FLOAT NULL` (`ck_flashcard_reviews_difficulty_after`: `difficulty_after IS NULL OR (difficulty_after >= 1.0 AND difficulty_after <= 10.0)`)
+  - `shadow_scheduled_days INT NULL` (`ck_flashcard_reviews_shadow_scheduled_days`: `shadow_scheduled_days IS NULL OR shadow_scheduled_days >= 1`)
+  - `shadow_stability FLOAT NULL` (`ck_flashcard_reviews_shadow_stability`: `shadow_stability IS NULL OR shadow_stability > 0`)
+  - `shadow_difficulty FLOAT NULL` (`ck_flashcard_reviews_shadow_difficulty`: `shadow_difficulty IS NULL OR (shadow_difficulty >= 1.0 AND shadow_difficulty <= 10.0)`)
+  - `shadow_state VARCHAR(16) NULL` (`ck_flashcard_reviews_shadow_state`: `shadow_state IS NULL OR shadow_state IN ('new', 'learning', 'review', 'relearning')`)
+  - Indexes: `ix_flashcard_reviews_flashcard_reviewed_at (flashcard_id, reviewed_at DESC, id DESC)` and `ix_flashcard_reviews_document_reviewed_at (document_id, reviewed_at DESC)`.
+- **Additive columns on `flashcards` (`backend/models/tables.py:244-269`):**
+  - `fsrs_state VARCHAR(16) NOT NULL DEFAULT 'new'` (retain `server_default`, `ck_flashcards_fsrs_state`: `fsrs_state IN ('new', 'learning', 'review', 'relearning')`)
+  - `fsrs_stability FLOAT NULL` (`ck_flashcards_fsrs_stability`: `fsrs_stability IS NULL OR fsrs_stability > 0`)
+  - `fsrs_difficulty FLOAT NULL` (`ck_flashcards_fsrs_difficulty`: `fsrs_difficulty IS NULL OR (fsrs_difficulty >= 1.0 AND fsrs_difficulty <= 10.0)`)
+  - `fsrs_lapses INT NOT NULL DEFAULT 0` (retain `server_default`, `ck_flashcards_fsrs_lapses`: `fsrs_lapses >= 0`)
+  - `fsrs_last_review_at TIMESTAMPTZ NULL`
+  - `fsrs_next_review_date TIMESTAMPTZ NULL` (stores shadow FSRS next due timestamp while SM-2 owns `next_review_date`)
+- **Additive columns on `user_preferences` (`backend/models/tables.py:121-136`):**
+  - `scheduler_algorithm VARCHAR(16) NOT NULL DEFAULT 'sm2'` (retain `server_default`, `ck_user_preferences_scheduler_algorithm`: `scheduler_algorithm IN ('sm2', 'fsrs')`)
+  - `desired_retention FLOAT NOT NULL DEFAULT 0.90` (retain `server_default`, `ck_user_preferences_desired_retention`: `desired_retention >= 0.70 AND desired_retention <= 0.97`)
+  - Retain `daily_review_goal` and `sm2_aggressiveness` intact for backward compatibility.
+- **RLS & grants (`RUNTIME_TABLES` contract):**
+  - `flashcard_reviews` is the first new runtime table in Phase F. Its migration executes `ALTER TABLE flashcard_reviews ENABLE ROW LEVEL SECURITY;`, `ALTER TABLE flashcard_reviews FORCE ROW LEVEL SECURITY;`, and creates the 1-hop `tenant_isolation_policy` via `documents` matching `backend/alembic/versions/c00000000000_enable_rls_and_policies.py:38-49`. Symmetric `downgrade()` drops the policy, disables RLS, drops `flashcard_reviews`, and drops all additive columns and constraints on `flashcards` and `user_preferences`.
+  - Update **all 5** synced `RUNTIME_TABLES` lists checked by `scripts/tests/test_runtime_tables_sync.py:34-46`: `.github/workflows/pipeline.yml:150-152`, `scripts/check_runtime_database.py`, `scripts/runtime_database_transition.py`, `backend/eval/test_rls_integration.py:28-33`, and `scripts/run_local_rls_tests.py`.
+- **`study_service.py:56` RLS finding (verified safe today):**
+  - `backend/services/study_service.py:56` calls `session.commit()`, which is **not** a live `FORCE ROW LEVEL SECURITY` bug today because `backend/api/routes/study.py:33` injects `Depends(get_session)` (`backend/core/database.py:59-69`), creating a `TenantSession` (`:23-38`) whose `after_begin` listener (`:40-52`) re-executes `SELECT set_config('app.current_user_id', :uid, true)` on every transaction after begin, commit, and rollback (verified by `backend/eval/test_rls_mid_request_commit.py`).
+  - No separate emergency PR is needed ahead of F4.1a; PR-F4.1a refactors `study_service.py` to accept `clerk_user_id` and call `commit_and_reassert_rls(session, clerk_user_id)` (`backend/core/database.py:91-106`) for defensive parity with `routes/user.py`, `routes/documents.py`, and `services/ai_chat.py`.
+
+### F4.2 API contracts (single committed design)
+- **`POST /api/study/flashcards/{flashcard_id}/review` (`backend/api/routes/study.py:28-52`, `backend/api/routes/documents.py:138-149`):**
+  - Request: `ReviewFlashcardRequest` (`rating: Literal["again", "hard", "good", "easy"]`, `review_duration_ms: int | None = Field(default=None, ge=0, le=3_600_000)`).
+  - Response: `FlashcardResponse` (existing fields plus additive `scheduler_used: Literal["sm2", "fsrs"]`, `fsrs_state: Literal["new", "learning", "review", "relearning"]`, `fsrs_stability: float | None`, `fsrs_difficulty: float | None`, `fsrs_lapses: int`).
+  - Status codes: `200`, `401`, `404`, `422`.
+- **`GET /api/study/flashcards/due` (`backend/api/routes/study.py:15-26`):**
+  - Query param: `apply_daily_goal: bool = Query(default=False)` (default `false` preserves exact current behavior; `apply_daily_goal=true` caps returned due cards to `max(0, prefs.daily_review_goal - reviewed_today_utc)`, where `reviewed_today_utc` counts the user's `flashcard_reviews` since `00:00 UTC` when `FSRS_SHADOW_ENABLED=true`, else `0`).
+  - Response: `list[FlashcardResponse]`. Status codes: `200`, `401`.
+- **`GET /api/study/flashcards/{flashcard_id}/preview` (dedicated read-only interval preview):**
+  - Performs zero DB writes; computes next-review intervals using the caller's active scheduler (`sm2` unless `settings.fsrs_enabled` and `prefs.scheduler_algorithm == "fsrs"`).
+  - Response: `FlashcardSchedulePreviewResponse` (`flashcard_id: uuid.UUID`, `scheduler_used: Literal["sm2", "fsrs"]`, `intervals: dict[Literal["again", "hard", "good", "easy"], ScheduledIntervalPreview]`, where `ScheduledIntervalPreview` has `scheduled_days: int`, `next_review_date: datetime`, `state_after: Literal["new", "learning", "review", "relearning"]`).
+  - Status codes: `200`, `401`, `404`.
+- **`GET /api/study/flashcards/{flashcard_id}/reviews` (dedicated paginated review history):**
+  - Query params: `limit: int = Query(default=50, ge=1, le=100)`, `before_reviewed_at: datetime | None = Query(default=None)` (ordered `reviewed_at DESC, id DESC`).
+  - Response: `FlashcardReviewListResponse` (`flashcard_id: uuid.UUID`, `reviews: list[FlashcardReviewResponse]`, `next_before_reviewed_at: datetime | None`).
+  - Status codes: `200`, `401`, `404`.
+- **`GET /api/user/preferences` & `PUT /api/user/preferences` (`backend/api/routes/user.py:42-102`):**
+  - Extend `UserPreferencesResponse` with `scheduler_algorithm: Literal["sm2", "fsrs"]`, `desired_retention: float`, and `fsrs_available: bool` (server-derived from `settings.fsrs_enabled`, retaining `sm2_aggressiveness`).
+  - Extend `UpdatePreferencesRequest` with `scheduler_algorithm: Literal["sm2", "fsrs"] | None = None`, `desired_retention: float | None = Field(default=None, ge=0.70, le=0.97)`, and bounded `daily_review_goal: int | None = Field(default=None, ge=1, le=500)`.
+  - Status codes: `200`, `401`, `409 Conflict` when requesting `scheduler_algorithm="fsrs"` while `not settings.fsrs_enabled`, `422 Unprocessable Entity` on invalid bounds/enum.
+
+### Implementation plan (PR breakdown)
+1. **PR-F4.1a (Tier 2, schema-migration + new-table grant path):** Alembic migration (`down_revision = "20261201_0001"`), `backend/models/tables.py`, all 5 `RUNTIME_TABLES` lists, `FSRS_SHADOW_ENABLED` and `FSRS_ENABLED` flags (default `false`, startup validation rejecting `ENABLED=true` with `SHADOW=false`), `backend/.env.example`, `commit_and_reassert_rls` refactor in `backend/services/study_service.py`, unit tests, and live RLS tests (`flashcard_reviews` CRUD and cross-tenant isolation) — zero behavior change.
+2. **PR-F4.1b (Tier 2):** Pure-Python `backend/services/fsrs.py` (FSRS-6 with pinned default weights and golden vectors from a tagged `open-spaced-repetition/py-fsrs` release), shadow review logging plus active per-user FSRS switch, `GET /api/study/flashcards/{flashcard_id}/preview`, `GET /api/study/flashcards/{flashcard_id}/reviews`, `apply_daily_goal` on `GET /api/study/flashcards/due`, `GET`/`PUT /api/user/preferences` (`409` / `422` guards plus `fsrs_available`), and `backend/test_fsrs.py` — both flags remain `false` on deploy.
+3. **PR-F4.1c (Optional, Tier 1 — decided after PR-F4.1b):** Expand `get_user_stats` streak activity (`backend/api/routes/user.py:104-153`) to include `flashcard_reviews` dates alongside `QuizAttempt`.
+4. **PR-F4.2 (Tier 1 if frontend-only):** Frontend FSRS settings (`frontend/components/settings-form.tsx` gated on `fsrs_available`, desired retention slider, active daily-goal copy), `frontend/components/study/DailyReviewHub.tsx` (interval previews, `review_duration_ms`, optional daily-goal progress), `frontend/lib/types.ts`, `frontend/lib/api/flashcards.ts`, `frontend/app/actions/study.ts`, plus responsive/keyboard QA.
+5. **PR-F4.3 (Tier 0 docs):** Update `docs/architecture.md`, `docs/tasks.md`, and `docs/roadmap.md`.
+
+### Tests, deploy order, risk tier, and unverified items
+- **Backend & offline checks (WSL `.venv/bin/python`):** full `unittest` suite (including `backend/test_fsrs.py` with golden FSRS-6 vectors from `open-spaced-repetition/py-fsrs`, startup flag-combination rejection test, shadow vs active switching, `409` / `422` preference guards, interval preview read-only guarantee, review history pagination, and `apply_daily_goal` queue cap), `scripts/tests/test_runtime_tables_sync.py` across all 5 `RUNTIME_TABLES` lists, offline `backend/eval/` pytest, and `backend/eval/run_c6.py --integrity-only`.
+- **Migration & live RLS (human-run host Docker in PR-F4.1a / PR-F4.1b):** `scripts/run_local_rls_tests.py` (with `commit.txt` SHA provenance) covering `flashcard_reviews` CRUD and cross-tenant isolation under `app_role`, plus Alembic `upgrade head -> downgrade 20261201_0001 -> upgrade head` with SQL verification of `flashcard_reviews`, additive columns on `flashcards` and `user_preferences`, CHECK constraints, and `relrowsecurity` / `relforcerowsecurity`.
+- **Frontend (PR-F4.2):** `tsc --noEmit`, `npm run lint`, `npm run build` (CI placeholder Clerk env vars), plus keyboard-only and responsive QA (`1440 / 1024 / 768 / 390 px`).
+- **Live Gemini evals:** Not applicable (F4 makes zero LLM/prompt changes).
+- **Deploy order (schema-migration + new-table grant path):**
+  1. Run `alembic upgrade head` under `MIGRATION_DATABASE_URL`.
+  2. Grant `SELECT, INSERT, UPDATE, DELETE` on `public.flashcard_reviews` to `app_user` via `scripts/runtime_database_transition.py` and verify via `scripts/check_runtime_database.py` (mandatory before app traffic because Alembic does not issue `GRANT`).
+  3. Deploy `backend` + `worker` (same immutable digest) with `FSRS_SHADOW_ENABLED=false` and `FSRS_ENABLED=false`.
+  4. After PR-F4.1b deploys, enable `FSRS_SHADOW_ENABLED=true` first to validate shadow logs, deploy PR-F4.2 frontend after PR-F4.1b backend, and enable `FSRS_ENABLED=true` after QA.
+- **Risk tier:** **Tier 2** for PR-F4.1a and PR-F4.1b (schema-migration + new-table grant path; touches `backend/alembic/**`, `backend/models/tables.py`, `backend/core/config.py`, `RUNTIME_TABLES`, and RLS); **Tier 1** for optional PR-F4.1c and frontend-only PR-F4.2; **Tier 0** for docs-only PR-F4.3.
+- **Unverified on `origin/main` @ `3eac887` (to verify during PR-F4.1b implementation):**
+  - Exact tagged release tag and commit SHA of `open-spaced-repetition/py-fsrs` from which the 21 default weights and golden reference vectors will be pinned in `backend/services/fsrs.py` and `backend/test_fsrs.py`.
+
+---
+
+## F5 (outline)
 
 **F5 Exam planner.** No `study_sets` table exists; `/dashboard/study-sets` queries `Document`. Define `study_sets` and exams/goals (ownership, RLS, grants) first, then the scheduler combining due cards, weak quiz topics, and days remaining. Schema-migration release path.
