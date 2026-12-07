@@ -26,6 +26,7 @@ from services.ai_chat import (
     ConversationNotFoundError,
     DocumentNotReadyError,
     SearchIndexNotReadyError,
+    TutorModeDisabledError,
     UnsupportedRetrievalModeError,
     WebGroundingDisabledError,
     WebGroundingRateLimitedError,
@@ -208,6 +209,7 @@ def get_ai_capabilities(
     return AICapabilitiesResponse(
         web_grounding_enabled=settings.web_grounding_enabled,
         web_grounding_daily_limit=settings.web_grounding_daily_limit,
+        tutor_mode_enabled=settings.tutor_mode_enabled,
     )
 
 
@@ -243,6 +245,14 @@ def send_ai_conversation_message(
     payload: SendMessageRequest,
     current_user: CurrentUser = Depends(get_current_user),
 ) -> ChatAnswer:
+    # Temporary unconditional fail-closed guard for PR-F3.1a: PR-F3.1b replaces
+    # this with the tutor_mode_enabled flag, retrieval_mode == "document", and
+    # server-computed allow_* gates.
+    if payload.interaction_mode == "tutor":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Tutor mode is not available yet.",
+        )
     if payload.retrieval_mode != "document" and not settings.web_grounding_enabled:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -255,6 +265,7 @@ def send_ai_conversation_message(
             question=payload.question,
             selected_text=payload.selected_text,
             retrieval_mode=payload.retrieval_mode,
+            interaction_mode=payload.interaction_mode,
         )
     except ConversationNotFoundError as exc:
         raise _not_found() from exc
@@ -287,6 +298,11 @@ def send_ai_conversation_message(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="The conversation changed while the answer was generated. Please retry.",
+        ) from exc
+    except TutorModeDisabledError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Tutor mode is not available yet.",
         ) from exc
     except (UnsupportedRetrievalModeError, WebGroundingDisabledError) as exc:
         raise HTTPException(

@@ -8,19 +8,26 @@ from schemas.ai_history import (
     CreateAIHistoryRequest,
 )
 from schemas.ai_chat import (
+    AICapabilitiesResponse,
     ChatAnswer,
     CitationPassageResponse,
     CitationResponse,
     ConversationListResponse,
     ConversationResponse,
     CreateConversationRequest,
+    InteractionMode,
     MessageListResponse,
     MessageResponse,
     SendMessageRequest,
+    TutorAction,
+    TutorAssessment,
+    TutorMetadataResponse,
+    TutorStage,
     UpdateConversationRequest,
 )
 
 __all__ = [
+    "AICapabilitiesResponse",
     "ChatAnswer",
     "CitationPassageResponse",
     "CitationResponse",
@@ -32,8 +39,13 @@ __all__ = [
     "AIHistoryResponse",
     "AIHistorySource",
     "CreateAIHistoryRequest",
+    "InteractionMode",
     "MessageListResponse",
     "MessageResponse",
     "SendMessageRequest",
+    "TutorAction",
+    "TutorAssessment",
+    "TutorMetadataResponse",
+    "TutorStage",
     "UpdateConversationRequest",
 ]

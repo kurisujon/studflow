@@ -1,6 +1,6 @@
 import uuid
 from enum import Enum
-from typing import List
+from typing import List, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
@@ -224,3 +224,26 @@ class RetrievalQuality(BaseModel):
 class RetrievalEvidenceSet(BaseModel):
     evidence: list[RetrievedEvidence]
     quality: RetrievalQuality
+
+
+TutorStage = Literal["probe", "check", "hint", "reveal"]
+TutorAssessment = Literal["correct", "partial", "incorrect"]
+
+
+class TutorMetadata(BaseModel):
+    stage: TutorStage
+    hint_level: int = Field(ge=0, le=3)
+    max_hints: int = Field(default=3, ge=1, le=3)
+    assessment: TutorAssessment | None = None
+    target_concept: str = Field(min_length=1, max_length=255)
+    allow_hint: bool
+    allow_reveal: bool
+    allow_new_question: bool
+
+    @field_validator("target_concept")
+    @classmethod
+    def validate_target_concept(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("target_concept cannot be empty")
+        return cleaned
