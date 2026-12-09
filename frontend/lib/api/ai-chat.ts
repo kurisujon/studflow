@@ -5,6 +5,7 @@ import type {
   AIChatCitation,
   AIChatMessage,
   AIChatAnswerStatus,
+  AICitationPassage,
   AIConversation,
   AIMessagePage,
 } from "@/types/ai-chat";
@@ -47,16 +48,27 @@ function string(value: unknown, field: string): string {
 }
 
 function nullableString(value: unknown, field: string): string | null {
-  if (value === null) return null;
+  if (value === null || value === undefined) return null;
   return string(value, field);
 }
 
-function nullableNumber(value: unknown, field: string): number | null {
-  if (value === null || value === undefined) return null;
+function number(value: unknown, field: string): number {
   if (typeof value !== "number" || Number.isNaN(value)) {
     throw new Error(`Invalid AI chat ${field}.`);
   }
   return value;
+}
+
+function boolean(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") {
+    throw new Error(`Invalid AI chat ${field}.`);
+  }
+  return value;
+}
+
+function nullableNumber(value: unknown, field: string): number | null {
+  if (value === null || value === undefined) return null;
+  return number(value, field);
 }
 
 export function sanitizeExternalHttpsUrl(rawUrl: string | null): string | null {
@@ -278,4 +290,39 @@ export async function sendAIConversationMessage(
         ? null
         : nullableString(value.search_attribution_html, "search attribution HTML"),
   };
+}
+
+function citationPassage(value: unknown): AICitationPassage {
+  if (!isObject(value)) throw new Error("Invalid AI citation passage response.");
+  return {
+    citation_id: string(value.citation_id, "passage citation id"),
+    document_id: nullableString(value.document_id, "passage document id"),
+    chunk_id: nullableString(value.chunk_id, "passage chunk id"),
+    title: string(value.title, "passage title"),
+    page_number: nullableNumber(value.page_number, "passage page number"),
+    order_index: nullableNumber(value.order_index, "passage order index"),
+    content: string(value.content, "passage content"),
+    content_start: number(value.content_start, "passage content start"),
+    content_end: number(value.content_end, "passage content end"),
+    has_more_before: boolean(value.has_more_before, "passage has_more_before"),
+    has_more_after: boolean(value.has_more_after, "passage has_more_after"),
+    quote: nullableString(value.quote, "passage quote"),
+    quote_start: nullableNumber(value.quote_start, "passage quote start"),
+    quote_end: nullableNumber(value.quote_end, "passage quote end"),
+    stale: boolean(value.stale, "passage stale flag"),
+    note: nullableString(value.note, "passage note"),
+  };
+}
+
+export async function getAICitationPassage(
+  citationId: string,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<AICitationPassage> {
+  const response = await request(
+    `/api/ai/citations/${encodeURIComponent(citationId)}/passage`,
+    token,
+    { signal },
+  );
+  return citationPassage(await response.json());
 }

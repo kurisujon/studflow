@@ -1,9 +1,18 @@
 import type { ReactNode } from "react";
 
+import { sanitizeExternalHttpsUrl } from "@/lib/api/ai-chat";
 import type { AIChatCitation } from "@/types/ai-chat";
 
-function renderInline(text: string, citations: AIChatCitation[]): ReactNode[] {
-  const validCitations = new Set(citations.map((citation) => citation.index));
+type OpenDocumentCitation = (
+  citation: AIChatCitation,
+  triggerElement: HTMLElement | null,
+) => void;
+
+function renderInline(
+  text: string,
+  citationByIndex: Map<number, AIChatCitation>,
+  onOpenDocumentCitation?: OpenDocumentCitation,
+): ReactNode[] {
   const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[\d+\])/g);
 
   return parts.map((part, index) => {
@@ -14,12 +23,48 @@ function renderInline(text: string, citations: AIChatCitation[]): ReactNode[] {
       return <strong key={index}>{part.slice(2, -2)}</strong>;
     }
     const citationMatch = /^\[(\d+)\]$/.exec(part);
-    if (citationMatch && validCitations.has(Number(citationMatch[1]))) {
-      return (
-        <span key={index} className="ai-chat-citation-marker" aria-label={`Source ${citationMatch[1]}`}>
-          {part}
-        </span>
-      );
+    if (citationMatch) {
+      const citationIndex = Number(citationMatch[1]);
+      const citation = citationByIndex.get(citationIndex);
+      if (citation) {
+        if (citation.source_type === "document" && onOpenDocumentCitation) {
+          return (
+            <button
+              key={index}
+              type="button"
+              className="ai-chat-citation-marker ai-chat-citation-marker-btn"
+              aria-haspopup="dialog"
+              aria-label={`View source ${citationIndex}: ${citation.title}`}
+              onClick={(event) => onOpenDocumentCitation(citation, event.currentTarget)}
+            >
+              {part}
+            </button>
+          );
+        }
+        if (citation.source_type === "web") {
+          const safeUrl = sanitizeExternalHttpsUrl(citation.url);
+          if (safeUrl) {
+            return (
+              <a
+                key={index}
+                href={safeUrl}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                referrerPolicy="no-referrer"
+                className="ai-chat-citation-marker ai-chat-citation-marker-link"
+                aria-label={`Open web source ${citationIndex}: ${citation.title} in a new tab`}
+              >
+                {part}
+              </a>
+            );
+          }
+        }
+        return (
+          <span key={index} className="ai-chat-citation-marker" aria-label={`Source ${citationIndex}`}>
+            {part}
+          </span>
+        );
+      }
     }
     return part;
   });
@@ -28,10 +73,18 @@ function renderInline(text: string, citations: AIChatCitation[]): ReactNode[] {
 export function SafeMessageContent({
   content,
   citations,
+  onOpenDocumentCitation,
 }: {
   content: string;
   citations: AIChatCitation[];
+  onOpenDocumentCitation?: OpenDocumentCitation;
 }) {
+  const citationByIndex = new Map<number, AIChatCitation>();
+  for (const citation of citations) {
+    if (!citationByIndex.has(citation.index)) {
+      citationByIndex.set(citation.index, citation);
+    }
+  }
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let index = 0;
@@ -63,7 +116,7 @@ export function SafeMessageContent({
     const heading = /^(#{1,3})\s+(.+)$/.exec(line);
     if (heading) {
       const level = heading[1].length;
-      const children = renderInline(heading[2], citations);
+      const children = renderInline(heading[2], citationByIndex, onOpenDocumentCitation);
       blocks.push(
         level === 1 ? <h3 key={`heading-${index}`}>{children}</h3> :
         level === 2 ? <h4 key={`heading-${index}`}>{children}</h4> :
@@ -83,7 +136,7 @@ export function SafeMessageContent({
           ? /^\d+\.\s+(.+)$/.exec(lines[index])
           : /^[-*]\s+(.+)$/.exec(lines[index]);
         if (!match) break;
-        items.push(<li key={`item-${index}`}>{renderInline(match[1], citations)}</li>);
+        items.push(<li key={`item-${index}`}>{renderInline(match[1], citationByIndex, onOpenDocumentCitation)}</li>);
         index += 1;
       }
       blocks.push(
@@ -109,7 +162,7 @@ export function SafeMessageContent({
       paragraph.push(lines[index]);
       index += 1;
     }
-    blocks.push(<p key={`paragraph-${index}`}>{renderInline(paragraph.join("\n"), citations)}</p>);
+    blocks.push(<p key={`paragraph-${index}`}>{renderInline(paragraph.join("\n"), citationByIndex, onOpenDocumentCitation)}</p>);
   }
 
   return <div className="ai-chat-message-content">{blocks}</div>;
