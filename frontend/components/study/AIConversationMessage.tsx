@@ -3,7 +3,7 @@ import { Bot, Check, Clipboard, Layers3, User } from "lucide-react";
 import { AIConversationSources } from "@/components/study/AIConversationSources";
 import { SafeMessageContent } from "@/components/study/SafeMessageContent";
 import { Button } from "@/components/ui/button";
-import type { AIChatMessage, AIRetrievalMode } from "@/types/ai-chat";
+import type { AIChatCitation, AIChatMessage, AIRetrievalMode } from "@/types/ai-chat";
 
 function insufficientEvidenceCopy(mode: AIRetrievalMode): string {
   if (mode === "web") {
@@ -26,6 +26,7 @@ export function AIConversationMessage({
   onCopy,
   onSaveFlashcard,
   onFollowup,
+  onOpenDocumentCitation,
 }: {
   message: AIChatMessage;
   precedingQuestion?: string;
@@ -37,6 +38,10 @@ export function AIConversationMessage({
   onCopy: () => void;
   onSaveFlashcard: (question: string, answer: string) => void;
   onFollowup: (question: string) => void;
+  onOpenDocumentCitation?: (
+    citation: AIChatCitation,
+    triggerElement: HTMLElement | null,
+  ) => void;
 }) {
   const isUser = message.role === "user";
 
@@ -77,7 +82,11 @@ export function AIConversationMessage({
           {new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(message.created_at))}
         </time>
       </div>
-      <SafeMessageContent content={message.content} citations={message.citations} />
+      <SafeMessageContent
+        content={message.content}
+        citations={message.citations}
+        onOpenDocumentCitation={onOpenDocumentCitation}
+      />
       {message.status === "INSUFFICIENT_EVIDENCE" ? (
         <p className="mt-3 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-900 dark:text-amber-200" role="status">
           {insufficientEvidenceCopy(message.retrieval_mode)}
@@ -90,6 +99,7 @@ export function AIConversationMessage({
       <AIConversationSources
         citations={message.citations}
         searchAttributionHtml={searchAttributionHtml}
+        onOpenDocumentCitation={onOpenDocumentCitation}
       />
       {message.status === "ANSWERED" && message.suggested_followups.length > 0 ? (
         <div className="ai-chat-followups-section">

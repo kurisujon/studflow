@@ -14,6 +14,7 @@ import { Check, ChevronDown, ChevronUp, MessageSquarePlus, RefreshCw, Send, Squa
 
 import { invalidateAppCache } from "@/app/actions/cache";
 import { AIConversationMessage } from "@/components/study/AIConversationMessage";
+import { SourcePassageDrawer } from "@/components/study/SourcePassageDrawer";
 import { Button } from "@/components/ui/button";
 import {
   AIChatAPIError,
@@ -26,7 +27,13 @@ import {
 } from "@/lib/api/ai-chat";
 import { createFlashcard } from "@/lib/api/flashcards";
 import type { AIToolMode, StudyAIContext } from "@/types/annotations";
-import type { AIChatMessage, AIConversation, AIRetrievalMode } from "@/types/ai-chat";
+import type {
+  AIChatCitation,
+  AIChatMessage,
+  AICitationPassage,
+  AIConversation,
+  AIRetrievalMode,
+} from "@/types/ai-chat";
 
 const QUICK_ACTIONS = [
   { label: "Simplify", question: "Explain this in simpler terms." },
@@ -127,8 +134,16 @@ export function AIStudyAssistantPanel({
   const [searchAttributionByMessageId, setSearchAttributionByMessageId] = useState<Record<string, string>>({});
   const [threadMenuOpen, setThreadMenuOpen] = useState(false);
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [activeCitationEntry, setActiveCitationEntry] = useState<{
+    citation: AIChatCitation;
+    cachedPassage: AICitationPassage | null;
+    documentId: string;
+    conversationId: string | null;
+  } | null>(null);
   const threadMenuRef = useRef<HTMLDivElement | null>(null);
   const sourceMenuRef = useRef<HTMLDivElement | null>(null);
+  const citationTriggerRef = useRef<HTMLElement | null>(null);
+  const passageCacheRef = useRef<Map<string, AICitationPassage>>(new Map());
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -245,6 +260,10 @@ export function AIStudyAssistantPanel({
       if (requestIdRef.current === requestId) setLoading(false);
     }
   });
+
+  useEffect(() => {
+    passageCacheRef.current.clear();
+  }, [documentId]);
 
   useEffect(() => {
     if (!isLoaded) return;
@@ -591,6 +610,37 @@ export function AIStudyAssistantPanel({
     }
   }
 
+  const setCachedPassage = useCallback((citationId: string, passage: AICitationPassage) => {
+    passageCacheRef.current.set(citationId, passage);
+  }, []);
+
+  const handleOpenDocumentCitation = useCallback(
+    (citation: AIChatCitation, triggerElement: HTMLElement | null) => {
+      if (citation.source_type !== "document") return;
+      citationTriggerRef.current = triggerElement;
+      setActiveCitationEntry({
+        citation,
+        cachedPassage: passageCacheRef.current.get(citation.id) ?? null,
+        documentId,
+        conversationId,
+      });
+    },
+    [conversationId, documentId],
+  );
+
+  const handleClosePassageDrawer = useCallback(() => {
+    setActiveCitationEntry(null);
+  }, []);
+
+  const activeScopeMatches =
+    activeCitationEntry !== null &&
+    activeCitationEntry.documentId === documentId &&
+    activeCitationEntry.conversationId === conversationId;
+  const activeCitation = activeScopeMatches ? activeCitationEntry.citation : null;
+  const activeInitialPassage = activeScopeMatches
+    ? activeCitationEntry.cachedPassage
+    : null;
+
   const selectedContext = contextText(pendingContext);
   const panelLoading = !isLoaded || (Boolean(isSignedIn) && loading);
   const visibleError = isLoaded && !isSignedIn ? "Sign in to use StudFlow AI." : error;
@@ -887,6 +937,7 @@ export function AIStudyAssistantPanel({
               onCopy={() => void copyMessage(message)}
               onSaveFlashcard={(question, answer) => void saveFlashcard(message, question, answer)}
               onFollowup={(question) => void submit(question)}
+              onOpenDocumentCitation={handleOpenDocumentCitation}
             />
           );
         })}
@@ -936,6 +987,14 @@ export function AIStudyAssistantPanel({
           </div>
         </div>
       </footer>
+      <SourcePassageDrawer
+        citation={activeCitation}
+        initialPassage={activeInitialPassage}
+        getToken={getToken}
+        setCachedPassage={setCachedPassage}
+        triggerElementRef={citationTriggerRef}
+        onClose={handleClosePassageDrawer}
+      />
     </div>
   );
 }

@@ -1,14 +1,20 @@
 import { ExternalLink, FileText, Globe } from "lucide-react";
 
+import { ChevronRightIcon } from "@/components/home/icon-registry";
 import { extractCitationDomain, sanitizeExternalHttpsUrl } from "@/lib/api/ai-chat";
 import type { AIChatCitation } from "@/types/ai-chat";
 
 export function AIConversationSources({
   citations,
   searchAttributionHtml,
+  onOpenDocumentCitation,
 }: {
   citations: AIChatCitation[];
   searchAttributionHtml?: string | null;
+  onOpenDocumentCitation?: (
+    citation: AIChatCitation,
+    triggerElement: HTMLElement | null,
+  ) => void;
 }) {
   if (citations.length === 0) return null;
 
@@ -26,29 +32,53 @@ export function AIConversationSources({
             </span>
           </div>
           <div className="ai-chat-source-list">
-            {documentCitations.map((citation) => (
-              <div
-                key={`doc-${citation.index}-${citation.chunk_id ?? citation.title}`}
-                className="ai-chat-source-card"
-              >
-                <span className="ai-chat-source-icon" aria-hidden="true">
-                  <FileText size={15} />
-                </span>
-                <span className="ai-chat-source-copy">
-                  <span className="ai-chat-source-title-row">
-                    <span className="ai-chat-source-title">
-                      [{citation.index}] {citation.title}
+            {documentCitations.map((citation) => {
+              const cardBody = (
+                <>
+                  <span className="ai-chat-source-icon" aria-hidden="true">
+                    <FileText size={15} />
+                  </span>
+                  <span className="ai-chat-source-copy">
+                    <span className="ai-chat-source-title-row">
+                      <span className="ai-chat-source-title">
+                        [{citation.index}] {citation.title}
+                      </span>
+                      {citation.page_number ? (
+                        <span className="ai-chat-source-page-pill">Page {citation.page_number}</span>
+                      ) : null}
                     </span>
-                    {citation.page_number ? (
-                      <span className="ai-chat-source-page-pill">Page {citation.page_number}</span>
+                    {citation.excerpt ? (
+                      <span className="ai-chat-source-excerpt">{citation.excerpt}</span>
                     ) : null}
                   </span>
-                  {citation.excerpt ? (
-                    <span className="ai-chat-source-excerpt">{citation.excerpt}</span>
+                  {onOpenDocumentCitation ? (
+                    <span className="ai-chat-source-open-icon" aria-hidden="true">
+                      <ChevronRightIcon size={15} />
+                    </span>
                   ) : null}
-                </span>
-              </div>
-            ))}
+                </>
+              );
+
+              return onOpenDocumentCitation ? (
+                <button
+                  key={`doc-${citation.id}-${citation.index}`}
+                  type="button"
+                  className="ai-chat-source-card ai-chat-source-card-button"
+                  aria-haspopup="dialog"
+                  aria-label={`View passage for source ${citation.index}: ${citation.title}`}
+                  onClick={(event) => onOpenDocumentCitation(citation, event.currentTarget)}
+                >
+                  {cardBody}
+                </button>
+              ) : (
+                <div
+                  key={`doc-${citation.index}-${citation.chunk_id ?? citation.title}`}
+                  className="ai-chat-source-card"
+                >
+                  {cardBody}
+                </div>
+              );
+            })}
           </div>
         </section>
       ) : null}
