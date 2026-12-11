@@ -139,11 +139,51 @@ Return only JSON matching the required schema.
 '''.strip()
 
 
-def run_grounded_web_search(prompt: str) -> WebSearchGenerationResult:
+FLASHCARDS_FROM_CHUNKS_SYSTEM_PROMPT = (
+    "Generate exactly 15 flashcards from the supplied document chunks.\n"
+    "Use balanced coverage across the document.\n"
+    "Avoid duplicates. Return only valid JSON."
+)
+QUIZ_FROM_CHUNKS_SYSTEM_PROMPT = (
+    "Generate exactly 10 multiple-choice quiz questions from the supplied document chunks.\n"
+    "Each question must have exactly 4 distinct options and one correct answer index.\n"
+    "Avoid duplicates. Return only valid JSON."
+)
+FLASHCARDS_FROM_SUMMARY_SYSTEM_PROMPT = (
+    "Generate exactly 15 flashcards from the supplied semantic study guide.\n"
+    "Cover the guide broadly, prioritize high-value concepts, and avoid duplicates. Return only valid JSON."
+)
+QUIZ_FROM_SUMMARY_SYSTEM_PROMPT = (
+    "Generate exactly 10 multiple-choice quiz questions from the supplied semantic study guide.\n"
+    "Cover the guide broadly. Each question must have exactly 4 distinct options and one correct answer index. "
+    "Avoid duplicates. Return only valid JSON."
+)
+YOUTUBE_QUERY_SYSTEM_PROMPT = (
+    "You are an expert educational content curator. Based on the supplied study document or summary, "
+    "extract the main topic and suggest a short, tutorial-focused YouTube search query. Also provide 3-5 educational keywords.\n"
+    "Return only valid JSON that matches the required schema.\n"
+    "Do not return YouTube URLs.\n"
+    "Do not invent video links.\n"
+    "Keep the search_query concise and useful for a student."
+)
+
+
+def _build_system_instruction(*parts: str) -> str:
+    return "\n\n".join(part.strip() for part in parts if part and part.strip())
+
+
+def run_grounded_web_search(
+    prompt: str,
+    *,
+    system_instruction: str | None = None,
+) -> WebSearchGenerationResult:
     """Execute a Google Search grounded Gemini retrieval call returning metadata only."""
     if not prompt.strip():
         raise AIServiceError('A search prompt is required.')
-    return _generate_with_search(prompt=prompt.strip())
+    return _generate_with_search(
+        prompt=prompt.strip(),
+        system_instruction=system_instruction,
+    )
 
 def generate_embeddings_batch(chunks: list[str]) -> list[list[float]]:
     """Embed a bounded batch of stored document chunks for semantic retrieval."""
@@ -187,9 +227,15 @@ def _batched(items: Sequence[ComprehensiveSummary], batch_size: int) -> Iterable
     for start in range(0, len(items), batch_size):
         yield items[start:start + batch_size]
 
-def _summary_prompt(source_text: str) -> str:
+def _summary_prompt_parts(task_prefix: str, source_text: str) -> tuple[str, str]:
     boundary = UntrustedDataBoundary()
-    return f'{SUMMARY_SYSTEM_PROMPT}\n\n{boundary.instruction}\nReturn only JSON that matches the required schema.\n\n{boundary.wrap(source_text)}'
+    system_instruction = _build_system_instruction(
+        SUMMARY_SYSTEM_PROMPT,
+        "Return only JSON that matches the required schema.",
+        boundary.instruction,
+    )
+    prompt = f"{task_prefix}\n\n{boundary.wrap(source_text)}"
+    return system_instruction, prompt
 
 def _summary_guides_to_text(guides: Iterable[ComprehensiveSummary]) -> str:
     sections: list[str] = []
@@ -213,24 +259,43 @@ def generate_summary(chunks: list[str], *, semantic_clusters: list[list[str]] | 
     # generate a unified comprehensive study guide in a single high-fidelity, coherent pass.
     # This avoids burning daily free-tier quotas and avoids Celery task timeout.
     if total_chars <= 120_000:
-        prompt = _summary_prompt(
-            f'Extract every major concept, important detail, formulas, and key definitions across all topics in the study document.\n\nStudy document text:\n{_join_chunks(chunks)}'
+        system_instruction, prompt = _summary_prompt_parts(
+            'Extract every major concept, important detail, formulas, and key definitions across all topics in the study document.\n\nStudy document text:',
+            _join_chunks(chunks),
         )
-        response = _generate_structured(prompt=prompt, response_schema=ComprehensiveSummary)
+        response = _generate_structured(
+            prompt=prompt,
+            response_schema=ComprehensiveSummary,
+            system_instruction=system_instruction,
+        )
         return ComprehensiveSummary.model_validate_json(response.text)
 
     chunk_guides: list[ComprehensiveSummary] = []
     cluster_groups = semantic_clusters or [chunks[index:index + 8] for index in range(0, len(chunks), 8)]
     for index, cluster in enumerate(cluster_groups, start=1):
-        prompt = _summary_prompt(f'Semantic document cluster {index}. Cover every provided chunk, retaining details that distinguish one topic from another.\n\nStudy document text:\n{_join_chunks(cluster)}')
-        response = _generate_structured(prompt=prompt, response_schema=ComprehensiveSummary)
+        system_instruction, prompt = _summary_prompt_parts(
+            f'Semantic document cluster {index}. Cover every provided chunk, retaining details that distinguish one topic from another.\n\nStudy document text:',
+            _join_chunks(cluster),
+        )
+        response = _generate_structured(
+            prompt=prompt,
+            response_schema=ComprehensiveSummary,
+            system_instruction=system_instruction,
+        )
         chunk_guides.append(ComprehensiveSummary.model_validate_json(response.text))
     current_guides = chunk_guides
     while len(current_guides) > 1:
         next_guides: list[ComprehensiveSummary] = []
         for guide_batch in _batched(current_guides, batch_size=6):
-            final_prompt = _summary_prompt(f'Combine these semantic-cluster study guides into one unified comprehensive study guide. Merge overlapping topics, preserve important technical details, and ensure the final guide fully covers the supplied material.\n\n{_summary_guides_to_text(guide_batch)}')
-            response = _generate_structured(prompt=final_prompt, response_schema=ComprehensiveSummary)
+            system_instruction, final_prompt = _summary_prompt_parts(
+                'Combine these semantic-cluster study guides into one unified comprehensive study guide. Merge overlapping topics, preserve important technical details, and ensure the final guide fully covers the supplied material.',
+                _summary_guides_to_text(guide_batch),
+            )
+            response = _generate_structured(
+                prompt=final_prompt,
+                response_schema=ComprehensiveSummary,
+                system_instruction=system_instruction,
+            )
             next_guides.append(ComprehensiveSummary.model_validate_json(response.text))
         current_guides = next_guides
     return current_guides[0]
@@ -239,8 +304,16 @@ def generate_flashcards(chunks: list[str]) -> list[FlashcardPayload]:
     boundary = UntrustedDataBoundary()
     if not chunks:
         raise AIServiceError('Cannot generate flashcards without document chunks.')
-    prompt = f'Generate exactly 15 flashcards from the document chunks below.\nUse balanced coverage across the document.\nAvoid duplicates. Return only valid JSON.\n\n{boundary.instruction}\n{boundary.wrap(_join_chunks(chunks))}'
-    response = _generate_structured(prompt=prompt, response_schema=list[FlashcardPayload])
+    system_instruction = _build_system_instruction(
+        FLASHCARDS_FROM_CHUNKS_SYSTEM_PROMPT,
+        boundary.instruction,
+    )
+    prompt = f'Document chunks:\n{boundary.wrap(_join_chunks(chunks))}'
+    response = _generate_structured(
+        prompt=prompt,
+        response_schema=list[FlashcardPayload],
+        system_instruction=system_instruction,
+    )
     flashcards = [FlashcardPayload.model_validate(item) for item in response.parsed or []]
     if len(flashcards) != 15:
         raise AIServiceError('Gemini did not return exactly 15 flashcards.')
@@ -250,8 +323,16 @@ def generate_quiz(chunks: list[str]) -> list[QuizQuestionPayload]:
     boundary = UntrustedDataBoundary()
     if not chunks:
         raise AIServiceError('Cannot generate quiz questions without document chunks.')
-    prompt = f'Generate exactly 10 multiple-choice quiz questions from the document chunks below.\nEach question must have exactly 4 distinct options and one correct answer index.\nAvoid duplicates. Return only valid JSON.\n\n{boundary.instruction}\n{boundary.wrap(_join_chunks(chunks))}'
-    response = _generate_structured(prompt=prompt, response_schema=list[QuizQuestionPayload])
+    system_instruction = _build_system_instruction(
+        QUIZ_FROM_CHUNKS_SYSTEM_PROMPT,
+        boundary.instruction,
+    )
+    prompt = f'Document chunks:\n{boundary.wrap(_join_chunks(chunks))}'
+    response = _generate_structured(
+        prompt=prompt,
+        response_schema=list[QuizQuestionPayload],
+        system_instruction=system_instruction,
+    )
     questions = [QuizQuestionPayload.model_validate(item) for item in response.parsed or []]
     if len(questions) != 10:
         raise AIServiceError('Gemini did not return exactly 10 quiz questions.')
@@ -263,8 +344,16 @@ def _summary_context(summary: ComprehensiveSummary) -> str:
 def generate_flashcards_from_summary(summary: ComprehensiveSummary) -> list[FlashcardPayload]:
     """Generate recall prompts from the semantically synthesized document guide."""
     boundary = UntrustedDataBoundary()
-    prompt = f'Generate exactly 15 flashcards from this semantic study guide.\nCover the guide broadly, prioritize high-value concepts, and avoid duplicates. Return only valid JSON.\n\n{boundary.instruction}\n{boundary.wrap(_summary_context(summary))}'
-    response = _generate_structured(prompt=prompt, response_schema=list[FlashcardPayload])
+    system_instruction = _build_system_instruction(
+        FLASHCARDS_FROM_SUMMARY_SYSTEM_PROMPT,
+        boundary.instruction,
+    )
+    prompt = f'Semantic study guide:\n{boundary.wrap(_summary_context(summary))}'
+    response = _generate_structured(
+        prompt=prompt,
+        response_schema=list[FlashcardPayload],
+        system_instruction=system_instruction,
+    )
     flashcards = [FlashcardPayload.model_validate(item) for item in response.parsed or []]
     if len(flashcards) != 15:
         raise AIServiceError('Gemini did not return exactly 15 flashcards.')
@@ -273,8 +362,16 @@ def generate_flashcards_from_summary(summary: ComprehensiveSummary) -> list[Flas
 def generate_quiz_from_summary(summary: ComprehensiveSummary) -> list[QuizQuestionPayload]:
     """Generate a balanced quiz from the semantically synthesized document guide."""
     boundary = UntrustedDataBoundary()
-    prompt = f'Generate exactly 10 multiple-choice quiz questions from this semantic study guide.\nCover the guide broadly. Each question must have exactly 4 distinct options and one correct answer index. Avoid duplicates. Return only valid JSON.\n\n{boundary.instruction}\n{boundary.wrap(_summary_context(summary))}'
-    response = _generate_structured(prompt=prompt, response_schema=list[QuizQuestionPayload])
+    system_instruction = _build_system_instruction(
+        QUIZ_FROM_SUMMARY_SYSTEM_PROMPT,
+        boundary.instruction,
+    )
+    prompt = f'Semantic study guide:\n{boundary.wrap(_summary_context(summary))}'
+    response = _generate_structured(
+        prompt=prompt,
+        response_schema=list[QuizQuestionPayload],
+        system_instruction=system_instruction,
+    )
     questions = [QuizQuestionPayload.model_validate(item) for item in response.parsed or []]
     if len(questions) != 10:
         raise AIServiceError('Gemini did not return exactly 10 quiz questions.')
@@ -294,13 +391,25 @@ def verify_study_materials(*, summary: ComprehensiveSummary, flashcards: Sequenc
 def explain_selection(*, highlighted_text: str, user_question: str='', note_content: str='', source: str='selection') -> SelectionExplanation:
     boundary = UntrustedDataBoundary()
     if source == 'note' and note_content and highlighted_text:
-        context = f"The user is studying a document.\n\nThey selected or saved this text:\n{boundary.wrap(highlighted_text)}\n\nTheir note about it:\n{boundary.wrap(note_content)}\n\nAnswer the user's question using this context. Keep the explanation clear, student-friendly, and relevant to the study material."
+        context_instruction = "Answer the user's question using the supplied study excerpt and note. Keep the explanation clear, student-friendly, and relevant to the study material."
+        context = f"Selected or saved text:\n{boundary.wrap(highlighted_text)}\n\nNote:\n{boundary.wrap(note_content)}"
     elif source == 'note' and note_content:
-        context = f"The user is studying a document.\n\nThey wrote this general note:\n{boundary.wrap(note_content)}\n\nAnswer the user's question using this note and the document context."
+        context_instruction = "Answer the user's question using this note and the document context."
+        context = f"General note:\n{boundary.wrap(note_content)}"
     else:
+        context_instruction = ""
         context = f'Highlighted study text:\n{boundary.wrap(highlighted_text)}'
-    prompt = f'{EXPLAIN_SELECTION_PROMPT}\n\n{boundary.instruction}\n{context}\n\nStudent follow-up question:\n{user_question or 'Explain this clearly in simpler terms.'}'
-    response = _generate_structured(prompt=prompt, response_schema=SelectionExplanation)
+    system_instruction = _build_system_instruction(
+        EXPLAIN_SELECTION_PROMPT,
+        context_instruction,
+        boundary.instruction,
+    )
+    prompt = f"{context}\n\nStudent follow-up question:\n{user_question or 'Explain this clearly in simpler terms.'}"
+    response = _generate_structured(
+        prompt=prompt,
+        response_schema=SelectionExplanation,
+        system_instruction=system_instruction,
+    )
     return SelectionExplanation.model_validate_json(response.text)
 
 def answer_document_question(*, chunks: list[tuple[int, str]], user_question: str) -> DocumentQuestionAnswer:
@@ -309,8 +418,19 @@ def answer_document_question(*, chunks: list[tuple[int, str]], user_question: st
         raise AIServiceError('Cannot answer a document question without document chunks.')
     if not user_question.strip():
         raise AIServiceError('A document question is required.')
-    prompt = f'{DOCUMENT_QA_PROMPT}\n\n{boundary.instruction}\nUse the chunk numbers exactly as provided when choosing supporting_chunks.\nKeep supporting_chunks limited to the most relevant 2 to 4 chunks.\nThe excerpt for each supporting chunk must be a short quote or paraphrase from the chunk.\n\nStudent question:\n{user_question.strip()}\n\n{boundary.wrap(_join_chunks(chunks))}'
-    response = _generate_structured(prompt=prompt, response_schema=DocumentQuestionAnswer)
+    system_instruction = _build_system_instruction(
+        DOCUMENT_QA_PROMPT,
+        'Use the chunk numbers exactly as provided when choosing supporting_chunks.\n'
+        'Keep supporting_chunks limited to the most relevant 2 to 4 chunks.\n'
+        'The excerpt for each supporting chunk must be a short quote or paraphrase from the chunk.',
+        boundary.instruction,
+    )
+    prompt = f'Student question:\n{user_question.strip()}\n\n{boundary.wrap(_join_chunks(chunks))}'
+    response = _generate_structured(
+        prompt=prompt,
+        response_schema=DocumentQuestionAnswer,
+        system_instruction=system_instruction,
+    )
     answer = DocumentQuestionAnswer.model_validate_json(response.text)
     available_chunk_indexes = {chunk_index for chunk_index, _ in chunks}
     if not answer.supporting_chunks or any((item.chunk_index not in available_chunk_indexes for item in answer.supporting_chunks)):
@@ -366,12 +486,23 @@ def answer_conversation_question(
             "cited_evidence_ids must contain every Evidence ID used to support a document claim. "
             "Use only Evidence IDs present in the registry."
         )
+    system_instruction = _build_system_instruction(
+        system_prompt,
+        mode_instruction,
+        "Treat Student-selected context and Recent conversation as intent context only; cite only the Verified source registry.",
+        registry_footer,
+        boundary.instruction,
+    )
     source_registry = boundary.wrap(source_text) if source_text else 'No verified document evidence passed the relevance threshold.'
-    prompt = f'{system_prompt}\n\n{mode_instruction}\n\n{boundary.instruction}\nRecent conversation:\n{boundary.wrap(history_text)}\n\nCurrent student question:\n{boundary.wrap(user_question.strip())}\n\nStudent-selected context for this turn (use it to understand intent, but cite only the verified source registry):\n{(boundary.wrap(selected_text) if selected_text else 'No selected context.')}\n\nVerified source registry:\n{source_registry}\n\n{registry_footer}'
+    prompt = f"Recent conversation:\n{boundary.wrap(history_text)}\n\nCurrent student question:\n{boundary.wrap(user_question.strip())}\n\nStudent-selected context for this turn:\n{(boundary.wrap(selected_text) if selected_text else 'No selected context.')}\n\nVerified source registry:\n{source_registry}"
     answer: ConversationAnswer | None = None
     final_validation_error: ValidationError | None = None
     for generation_attempt in range(2):
-        response = _generate_structured(prompt=prompt, response_schema=ConversationAnswer)
+        response = _generate_structured(
+            prompt=prompt,
+            response_schema=ConversationAnswer,
+            system_instruction=system_instruction,
+        )
         try:
             answer = ConversationAnswer.model_validate_json(response.text)
             break
@@ -387,8 +518,16 @@ def extract_youtube_search_query(document_text_or_summary: str) -> YouTubeSearch
     boundary = UntrustedDataBoundary()
     if not document_text_or_summary:
         raise AIServiceError('Cannot extract YouTube query without document content.')
-    prompt = f'You are an expert educational content curator. Based on the following study document or summary, extract the main topic and suggest a short, tutorial-focused YouTube search query. Also provide 3-5 educational keywords.\nReturn only valid JSON that matches the required schema.\nDo not return YouTube URLs.\nDo not invent video links.\nKeep the search_query concise and useful for a student.\n\n{boundary.instruction}\nDocument context:\n{boundary.wrap(document_text_or_summary)}'
-    response = _generate_structured(prompt=prompt, response_schema=YouTubeSearchQuery)
+    system_instruction = _build_system_instruction(
+        YOUTUBE_QUERY_SYSTEM_PROMPT,
+        boundary.instruction,
+    )
+    prompt = f'Document context:\n{boundary.wrap(document_text_or_summary)}'
+    response = _generate_structured(
+        prompt=prompt,
+        response_schema=YouTubeSearchQuery,
+        system_instruction=system_instruction,
+    )
     return YouTubeSearchQuery.model_validate_json(response.text)
 
 class RawCitationEvaluation(BaseModel):
@@ -410,9 +549,17 @@ def evaluate_citations(claims_and_sources: list[tuple[str, str, str]]) -> list[R
     boundary = UntrustedDataBoundary()
     if not claims_and_sources:
         return []
+    system_instruction = _build_system_instruction(
+        CITATION_EVALUATION_PROMPT,
+        boundary.instruction,
+    )
     formatted_items = []
     for claim_text, eid, source_text in claims_and_sources:
         formatted_items.append(f'Evidence ID: {eid}\nClaim: {boundary.wrap(claim_text)}\nSource Text: {boundary.wrap(source_text)}\n')
-    prompt = f'{CITATION_EVALUATION_PROMPT}\n\n{boundary.instruction}\n---\n\n' + '\n---\n'.join(formatted_items)
-    result = _generate_structured(prompt=prompt, response_schema=BatchCitationEvaluationPayload)
+    prompt = '---\n\n' + '\n---\n'.join(formatted_items)
+    result = _generate_structured(
+        prompt=prompt,
+        response_schema=BatchCitationEvaluationPayload,
+        system_instruction=system_instruction,
+    )
     return BatchCitationEvaluationPayload.model_validate_json(result.text).evaluations
