@@ -147,7 +147,7 @@ jobs:
 
       - name: Grant least-privilege runtime access
         run: |
-          RUNTIME_TABLES="documents,user_preferences,ai_conversations,summaries,flashcards,document_chunks,quizzes,quiz_attempts,related_videos,study_annotations,ai_history,ai_messages,quiz_questions,ai_message_citations"
+          RUNTIME_TABLES="documents,user_preferences,ai_conversations,summaries,flashcards,document_chunks,quizzes,quiz_attempts,related_videos,study_annotations,ai_history,ai_messages,quiz_questions,ai_message_citations,flashcard_reviews"
           PGPASSWORD=testpass psql -h localhost -U postgres -d studflow_test -v ON_ERROR_STOP=1 -c \
             "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE $RUNTIME_TABLES TO app_role;"
 
@@ -158,12 +158,12 @@ jobs:
           OUTPUT=$(psql -h localhost -U postgres -d studflow_test -c "
             SELECT relname, relrowsecurity, relforcerowsecurity
             FROM pg_class
-            WHERE relname IN ('documents','document_chunks','ai_conversations','ai_messages','ai_message_citations','quiz_attempts');
+            WHERE relname IN ('documents','document_chunks','ai_conversations','ai_messages','ai_message_citations','quiz_attempts','flashcard_reviews');
           ")
           printf '%s\n' "$OUTPUT"
           MISSING=$(psql -h localhost -U postgres -d studflow_test -tAc "
             SELECT count(*) FROM pg_class
-            WHERE relname IN ('documents','document_chunks','ai_conversations','ai_messages','ai_message_citations','quiz_attempts')
+            WHERE relname IN ('documents','document_chunks','ai_conversations','ai_messages','ai_message_citations','quiz_attempts','flashcard_reviews')
             AND (relrowsecurity = false OR relforcerowsecurity = false);
           ")
           if [ "$MISSING" -ne "0" ]; then

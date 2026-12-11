@@ -22,6 +22,8 @@ from models.tables import (
     Document,
     DocumentChunk,
     DocumentStatus,
+    Flashcard,
+    FlashcardReview,
 )
 from tasks.document_processing import process_document_task
 
@@ -30,7 +32,7 @@ RUNTIME_TABLES = (
     "documents", "user_preferences", "ai_conversations", "summaries",
     "flashcards", "document_chunks", "quizzes", "quiz_attempts",
     "related_videos", "study_annotations", "ai_history", "ai_messages",
-    "quiz_questions", "ai_message_citations",
+    "quiz_questions", "ai_message_citations", "flashcard_reviews",
 )
 
 
@@ -424,3 +426,148 @@ def test_ai_messages_tutor_mode_defaults_check_and_rls() -> None:
         with pytest.raises(DBAPIError):
             session.commit()
         session.rollback()
+
+
+def test_flashcard_reviews_rls_owner_crud_and_cross_tenant_isolation() -> None:
+    owner = f"user_a_{uuid.uuid4()}"
+    other = f"user_b_{uuid.uuid4()}"
+    owner_doc_id = uuid.uuid4()
+    owner_card_id = uuid.uuid4()
+    owner_review_id = uuid.uuid4()
+    other_doc_id = uuid.uuid4()
+    other_card_id = uuid.uuid4()
+
+    with tenant_session(owner) as session:
+        session.add(_document(owner_doc_id, owner, "flashcards-a.pdf"))
+        session.add(
+            Flashcard(
+                id=owner_card_id,
+                document_id=owner_doc_id,
+                front="What is ATP?",
+                back="Adenosine triphosphate.",
+                order_index=0,
+            )
+        )
+        session.commit()
+
+        # Owner INSERT + SELECT on flashcard_reviews succeeds under 1-hop RLS.
+        session.add(
+            FlashcardReview(
+                id=owner_review_id,
+                flashcard_id=owner_card_id,
+                document_id=owner_doc_id,
+                rating="good",
+                scheduler_used="sm2",
+                elapsed_days=0.0,
+                scheduled_days=1,
+                review_duration_ms=1250,
+                state_before="new",
+                state_after="learning",
+                shadow_scheduled_days=1,
+                shadow_stability=2.3065,
+                shadow_difficulty=2.1181,
+                shadow_state="learning",
+            )
+        )
+        session.commit()
+        session.expire_all()
+
+        loaded = session.get(FlashcardReview, owner_review_id)
+        assert loaded is not None
+        assert loaded.flashcard_id == owner_card_id
+        assert loaded.document_id == owner_doc_id
+        assert loaded.rating == "good"
+        assert loaded.scheduler_used == "sm2"
+
+        # Owner UPDATE and DELETE succeed under app_role CRUD grants + RLS.
+        assert (
+            session.exec(
+                update(FlashcardReview)
+                .where(FlashcardReview.id == owner_review_id)
+                .values(review_duration_ms=1500)
+            ).rowcount
+            == 1
+        )
+        session.commit()
+        session.expire_all()
+        updated = session.get(FlashcardReview, owner_review_id)
+        assert updated is not None
+        assert updated.review_duration_ms == 1500
+
+        assert (
+            session.exec(
+                delete(FlashcardReview).where(FlashcardReview.id == owner_review_id)
+            ).rowcount
+            == 1
+        )
+        session.commit()
+        assert session.get(FlashcardReview, owner_review_id) is None
+
+        # Re-insert a live row so cross-tenant assertions target an existing record.
+        session.add(
+            FlashcardReview(
+                id=owner_review_id,
+                flashcard_id=owner_card_id,
+                document_id=owner_doc_id,
+                rating="easy",
+                scheduler_used="fsrs",
+                elapsed_days=1.0,
+                scheduled_days=6,
+                state_before="learning",
+                state_after="review",
+                stability_after=4.5,
+                difficulty_after=3.2,
+            )
+        )
+        session.commit()
+
+    with tenant_session(other) as session:
+        session.add(_document(other_doc_id, other, "flashcards-b.pdf"))
+        session.add(
+            Flashcard(
+                id=other_card_id,
+                document_id=other_doc_id,
+                front="Other card",
+                back="Other answer",
+                order_index=0,
+            )
+        )
+        session.commit()
+
+        # Cross-tenant SELECT, UPDATE, DELETE all see zero rows for owner's review.
+        assert session.get(FlashcardReview, owner_review_id) is None
+        assert (
+            session.exec(
+                update(FlashcardReview)
+                .where(FlashcardReview.id == owner_review_id)
+                .values(rating="again")
+            ).rowcount
+            == 0
+        )
+        assert (
+            session.exec(
+                delete(FlashcardReview).where(FlashcardReview.id == owner_review_id)
+            ).rowcount
+            == 0
+        )
+        session.rollback()
+
+        # Cross-tenant INSERT targeting owner's document_id is rejected by RLS WITH CHECK.
+        session.add(
+            FlashcardReview(
+                flashcard_id=other_card_id,
+                document_id=owner_doc_id,
+                rating="good",
+                scheduler_used="sm2",
+                elapsed_days=0.0,
+                scheduled_days=1,
+                state_before="new",
+                state_after="learning",
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
+    with Session(engine) as identityless:
+        assert identityless.get(FlashcardReview, owner_review_id) is None

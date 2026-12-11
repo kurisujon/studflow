@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     # Socratic Tutor Mode (Phase F3 — opt-in, disabled by default)
     tutor_mode_enabled: bool = False
 
+    # FSRS Spaced Repetition (Phase F4 — opt-in, disabled by default)
+    fsrs_shadow_enabled: bool = False
+    fsrs_enabled: bool = False
+
     # Long-running document processing
     document_processing_max_retries: int = 3
     celery_task_soft_time_limit: int = 300
@@ -123,6 +127,8 @@ class Settings(BaseSettings):
             raise ValueError("WEB_GROUNDING_FETCH_TIMEOUT_SECONDS must be positive.")
         if self.web_grounding_max_response_bytes < 1024:
             raise ValueError("WEB_GROUNDING_MAX_RESPONSE_BYTES must be at least 1024.")
+        if self.fsrs_enabled and not self.fsrs_shadow_enabled:
+            raise ValueError("FSRS_ENABLED requires FSRS_SHADOW_ENABLED=true.")
         return self
 
 

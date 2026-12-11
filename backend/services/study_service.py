@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import uuid
-from sqlmodel import Session, select
+from sqlmodel import Session
+from core.database import commit_and_reassert_rls
 from models.tables import Flashcard
 
 def calculate_sm2(rating: str, interval: int, repetitions: int, easiness: float) -> tuple[int, int, float]:
@@ -32,7 +33,12 @@ def calculate_sm2(rating: str, interval: int, repetitions: int, easiness: float)
 
     return interval, repetitions, easiness
 
-def review_flashcard(session: Session, flashcard_id: uuid.UUID, rating: str) -> Flashcard | None:
+def review_flashcard(
+    session: Session,
+    flashcard_id: uuid.UUID,
+    rating: str,
+    clerk_user_id: str,
+) -> Flashcard | None:
     # We must ensure the flashcard belongs to the user
     # but the flashcard table only has document_id. We can join or just query flashcard.
     flashcard = session.get(Flashcard, flashcard_id)
@@ -53,7 +59,7 @@ def review_flashcard(session: Session, flashcard_id: uuid.UUID, rating: str) -> 
     flashcard.next_review_date = datetime.now(timezone.utc) + timedelta(days=interval)
     
     session.add(flashcard)
-    session.commit()
+    commit_and_reassert_rls(session, clerk_user_id)
     session.refresh(flashcard)
     
     return flashcard
