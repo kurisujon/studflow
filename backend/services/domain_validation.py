@@ -1,4 +1,6 @@
+import logging
 import re
+import threading
 
 from schemas.domain import (
     CitationSupportLevel,
@@ -14,21 +16,125 @@ from schemas.domain import (
 )
 from services.ai_service import (
     ComprehensiveSummary,
+    DocumentQuestionAnswer,
     FlashcardPayload,
     QuizQuestionPayload,
     ConversationAnswer,
+    SelectionExplanation,
+    SuggestedFlashcard,
+    SupportingChunk,
 )
+
+
+logger = logging.getLogger(__name__)
+
+_SANITIZER_COUNTER_LOCK = threading.Lock()
+_sanitizer_fired_count = 0
+
+_CODE_SPAN_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
+
+_SELECTION_EXPLANATION_FALLBACK = "Explanation unavailable for the selected text."
+_DOCUMENT_ANSWER_FALLBACK = "No grounded answer could be generated."
+
+
+def _sanitize_prose_segment(text: str, *, strip_bare_urls: bool) -> str:
+    if not text:
+        return ""
+
+    def _replace_markdown_link(match: re.Match[str]) -> str:
+        label = match.group(1).strip()
+        if _DANGEROUS_URI_RE.search(label) or _PROTOCOL_RELATIVE_URL_RE.search(label):
+            return ""
+        if strip_bare_urls and _BARE_URL_RE.fullmatch(label):
+            return ""
+        return label
+
+    cleaned = _MARKDOWN_IMAGE_RE.sub("", text)
+    cleaned = _MARKDOWN_LINK_RE.sub(_replace_markdown_link, cleaned)
+    cleaned = _DANGEROUS_URI_RE.sub("", cleaned)
+    cleaned = _PROTOCOL_RELATIVE_URL_RE.sub("", cleaned)
+    if strip_bare_urls:
+        cleaned = _BARE_URL_RE.sub("", cleaned)
+    cleaned = _EMPTY_PARENS_RE.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned
+
+
+def get_sanitizer_fired_count() -> int:
+    """Return how many times sanitize_model_text altered non-trivial content."""
+    with _SANITIZER_COUNTER_LOCK:
+        return _sanitizer_fired_count
+
+
+def reset_sanitizer_fired_count() -> None:
+    """Reset the observable sanitizer-fired counter (for test isolation)."""
+    global _sanitizer_fired_count
+    with _SANITIZER_COUNTER_LOCK:
+        _sanitizer_fired_count = 0
+
+
+def _record_sanitizer_fired(*, strip_bare_urls: bool, raw_len: int, cleaned_len: int) -> None:
+    global _sanitizer_fired_count
+    with _SANITIZER_COUNTER_LOCK:
+        _sanitizer_fired_count += 1
+        total = _sanitizer_fired_count
+    logger.warning(
+        "output_sanitizer_fired total=%d strip_bare_urls=%s raw_len=%d cleaned_len=%d",
+        total,
+        strip_bare_urls,
+        raw_len,
+        cleaned_len,
+    )
+
+
+def sanitize_model_text(text: str, *, strip_bare_urls: bool = False) -> str:
+    """Strip markdown images, unwrap markdown links, block dangerous URI schemes,
+    and optionally remove bare http(s)/www URLs (used on chat paths).
+
+    Fenced and inline code spans are preserved untouched so bare URLs and `//`
+    inside code snippets are not corrupted.
+    """
+    if not text:
+        return ""
+
+    parts = _CODE_SPAN_RE.split(text)
+    if len(parts) == 1:
+        cleaned = _sanitize_prose_segment(parts[0], strip_bare_urls=strip_bare_urls).strip()
+    else:
+        sanitized_parts: list[str] = []
+        for index, part in enumerate(parts):
+            if index % 2 == 1:
+                sanitized_parts.append(part)
+            else:
+                sanitized_parts.append(
+                    _sanitize_prose_segment(part, strip_bare_urls=strip_bare_urls)
+                )
+        joined = "".join(sanitized_parts)
+        cleaned = re.sub(r"\n{3,}", "\n\n", joined).strip()
+
+    if cleaned != text.strip():
+        _record_sanitizer_fired(
+            strip_bare_urls=strip_bare_urls,
+            raw_len=len(text),
+            cleaned_len=len(cleaned),
+        )
+    return cleaned
 
 
 def validate_summary(raw: ComprehensiveSummary) -> DomainSummary:
     """Validates and sanitizes a raw ComprehensiveSummary from the LLM."""
     return DomainSummary(
-        overall_overview=raw.overall_overview,
+        overall_overview=sanitize_model_text(raw.overall_overview),
         detailed_sections=[
             DomainTopicDetail(
-                topic_title=topic.topic_title,
-                key_points=topic.key_points,
-                important_terms_and_definitions=topic.important_terms_and_definitions,
+                topic_title=sanitize_model_text(topic.topic_title),
+                key_points=[sanitize_model_text(point) for point in topic.key_points],
+                important_terms_and_definitions=[
+                    sanitize_model_text(term)
+                    for term in topic.important_terms_and_definitions
+                ],
             )
             for topic in raw.detailed_sections
         ],
@@ -42,8 +148,8 @@ def validate_flashcards(raw_flashcards: list[FlashcardPayload]) -> list[DomainFl
         try:
             valid_cards.append(
                 DomainFlashcard(
-                    front=raw.front,
-                    back=raw.back,
+                    front=sanitize_model_text(raw.front),
+                    back=sanitize_model_text(raw.back),
                 )
             )
         except ValueError:
@@ -59,16 +165,73 @@ def validate_quiz(raw_quiz: list[QuizQuestionPayload]) -> list[DomainQuizQuestio
         try:
             valid_questions.append(
                 DomainQuizQuestion(
-                    question=raw.question,
-                    options=raw.options,
+                    question=sanitize_model_text(raw.question),
+                    options=[sanitize_model_text(opt) for opt in raw.options],
                     correct_answer_index=raw.correct_answer_index,
-                    explanation=raw.explanation,
+                    explanation=sanitize_model_text(raw.explanation),
                 )
             )
         except ValueError:
             # Drop invalid questions
             continue
     return valid_questions
+
+
+def validate_selection_explanation(raw: SelectionExplanation) -> SelectionExplanation:
+    """Sanitize structured selection/note explanation outputs without raising."""
+    selected_text = sanitize_model_text(raw.selected_text)
+    simplified = (
+        sanitize_model_text(raw.simplified_explanation)
+        or _SELECTION_EXPLANATION_FALLBACK
+    )
+    beginner = sanitize_model_text(raw.beginner_explanation) or simplified
+    return SelectionExplanation(
+        selected_text=selected_text,
+        simplified_explanation=simplified,
+        beginner_explanation=beginner,
+        example=sanitize_model_text(raw.example),
+        related_terms=[
+            cleaned
+            for term in raw.related_terms
+            if (cleaned := sanitize_model_text(term))
+        ],
+        suggested_flashcard=SuggestedFlashcard(
+            front=sanitize_model_text(raw.suggested_flashcard.front)
+            or selected_text
+            or "Key concept",
+            back=sanitize_model_text(raw.suggested_flashcard.back) or simplified,
+        ),
+    )
+
+
+def validate_document_question_answer(raw: DocumentQuestionAnswer) -> DocumentQuestionAnswer:
+    """Sanitize structured Ask-AI document Q&A outputs without raising."""
+    answer_text = sanitize_model_text(raw.answer) or _DOCUMENT_ANSWER_FALLBACK
+    return DocumentQuestionAnswer(
+        answer=answer_text,
+        key_points=[
+            cleaned
+            for point in raw.key_points
+            if (cleaned := sanitize_model_text(point))
+        ],
+        related_terms=[
+            cleaned
+            for term in raw.related_terms
+            if (cleaned := sanitize_model_text(term))
+        ],
+        suggested_flashcard=SuggestedFlashcard(
+            front=sanitize_model_text(raw.suggested_flashcard.front) or "Key concept",
+            back=sanitize_model_text(raw.suggested_flashcard.back) or answer_text,
+        ),
+        supporting_chunks=[
+            SupportingChunk(
+                chunk_index=chunk.chunk_index,
+                excerpt=sanitize_model_text(chunk.excerpt),
+                relevance_reason=sanitize_model_text(chunk.relevance_reason),
+            )
+            for chunk in raw.supporting_chunks
+        ],
+    )
 
 
 from typing import Set
@@ -136,12 +299,25 @@ _MODEL_CITATION_MARKER = re.compile(
     r"【[^】\n]*\d+[^】\n]*】)",
     re.IGNORECASE,
 )
+_URL_BODY = r"(?:\([^()\s<>]*\)|[^\s<>()\]])+(?<![.,;:!?])"
+_MARKDOWN_IMAGE_RE = re.compile(
+    r"!\[[^\]\n]*\]\((?:\([^()\n]*\)|[^()\n])+\)",
+)
 _MARKDOWN_LINK_RE = re.compile(
-    r"\[([^\]\n]+)\]\(\s*(?:https?://|www\.)[^)\s]+\s*\)",
+    r"\[([^\]\n]+)\]\(\s*(?:https?://|www\.|//|(?:javascript|vbscript|data)\s*:)(?:\([^()\n]*\)|[^()\n])*\)",
+    re.IGNORECASE,
+)
+_DANGEROUS_URI_RE = re.compile(
+    r"\b(?:(?:javascript|vbscript)\s*:\s*(?:\([^()\s<>]*\)|[^\s<>()\]])+(?<![.,;:!?])|"
+    r"data\s*:(?:[a-z0-9.+-]+/[a-z0-9.+_-]+|[,;])[^\s)\]]*(?<![.,;:!?]))",
+    re.IGNORECASE,
+)
+_PROTOCOL_RELATIVE_URL_RE = re.compile(
+    rf"(?:(?<=^)|(?<=[\s(\[\"']))//(?:[A-Za-z0-9-]+\.)+[A-Za-z]{{2,}}(?:[/?#]{_URL_BODY})?",
     re.IGNORECASE,
 )
 _BARE_URL_RE = re.compile(
-    r"(?:https?://[^\s<>)\]]+|(?<!\w)www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s<>)\]]*)",
+    rf"(?:https?://{_URL_BODY}|(?<!\w)www\.[A-Za-z0-9.-]+\.[A-Za-z]{{2,}}(?:[/?#]{_URL_BODY}|[^\s<>()\]])*(?<![.,;:!?]))",
     re.IGNORECASE,
 )
 _EMPTY_PARENS_RE = re.compile(r"\(\s*(?:see\s*|source\s*:?\s*|link\s*:?\s*)?\)", re.IGNORECASE)
@@ -176,17 +352,7 @@ def _strip_model_citation_markers(claim_text: str) -> str:
 
 def _strip_model_urls_and_links(claim_text: str) -> str:
     """Strip any URL or markdown link written by the model so links come solely from tool metadata."""
-    def _replace_markdown_link(match: re.Match[str]) -> str:
-        label = match.group(1).strip()
-        if _BARE_URL_RE.fullmatch(label):
-            return ""
-        return label
-
-    cleaned = _MARKDOWN_LINK_RE.sub(_replace_markdown_link, claim_text)
-    cleaned = _BARE_URL_RE.sub("", cleaned)
-    cleaned = _EMPTY_PARENS_RE.sub("", cleaned)
-    cleaned = re.sub(r"\s{2,}", " ", cleaned)
-    return re.sub(r"\s+([.,;:!?])", r"\1", cleaned).strip()
+    return sanitize_model_text(claim_text, strip_bare_urls=True)
 
 def _validated_hybrid_followups(
     raw: ConversationAnswer,
@@ -207,7 +373,7 @@ def _validated_hybrid_followups(
         invalid_ids = [evidence_id for evidence_id in evidence_ids if evidence_id not in available_ids]
         if invalid_ids:
             raise ValueError(f"Invalid Evidence ID reference: {invalid_ids[0]}")
-        question = candidate.question.strip()[:160]
+        question = sanitize_model_text(candidate.question, strip_bare_urls=True)[:160]
         if candidate.answer_path == "general" and (
             evidence_ids
             or _claim_refers_to_source_content(question)
@@ -231,9 +397,10 @@ def validate_conversation_answer(
     has_citations = False
 
     for raw_claim in raw.claims:
-        cleaned_claim_text = _strip_model_citation_markers(raw_claim.claim_text)
-        if generation_path == ConversationGenerationPath.WEB or raw_claim.provenance == ClaimProvenance.WEB.value:
-            cleaned_claim_text = _strip_model_urls_and_links(cleaned_claim_text)
+        cleaned_claim_text = sanitize_model_text(
+            _strip_model_citation_markers(raw_claim.claim_text),
+            strip_bare_urls=True,
+        )
         try:
             domain_claim = DomainGroundedClaim(
                 claim_text=cleaned_claim_text,
@@ -264,7 +431,11 @@ def validate_conversation_answer(
         valid_claims.append(domain_claim)
 
     answer_mode = ConversationAnswerMode(raw.answer_mode)
-    clarification_question = raw.clarification_question
+    clarification_question = (
+        sanitize_model_text(raw.clarification_question, strip_bare_urls=True) or None
+        if raw.clarification_question is not None
+        else None
+    )
 
     if generation_path == ConversationGenerationPath.STRICT_DOCUMENT:
         if (
@@ -298,7 +469,11 @@ def validate_conversation_answer(
             raise ValueError("Document claims require at least one source reference.")
         # Preserve the legacy strict-validator contract. The conversation
         # orchestrator clears these untyped suggestions before persistence.
-        suggested_followups = raw.suggested_followups
+        suggested_followups = [
+            cleaned
+            for item in raw.suggested_followups
+            if (cleaned := sanitize_model_text(item, strip_bare_urls=True)[:160])
+        ]
     elif generation_path == ConversationGenerationPath.WEB:
         if (
             answer_mode == ConversationAnswerMode.WEB

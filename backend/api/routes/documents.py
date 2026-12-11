@@ -49,6 +49,10 @@ from services.documents import (
     search_similar_chunks,
     update_document_status,
 )
+from services.domain_validation import (
+    validate_document_question_answer,
+    validate_selection_explanation,
+)
 from services.storage import (
     StorageServiceError,
     delete_file_from_storage,
@@ -1041,11 +1045,13 @@ def explain_study_selection(payload: ExplainSelectionRequest, current_user: Curr
         _get_owned_document(session, payload.documentId, current_user)
 
     try:
-        explanation = explain_selection(
-            highlighted_text=highlighted_text,
-            note_content=note_content,
-            source=payload.source,
-            user_question=(payload.question or "").strip(),
+        explanation = validate_selection_explanation(
+            explain_selection(
+                highlighted_text=highlighted_text,
+                note_content=note_content,
+                source=payload.source,
+                user_question=(payload.question or "").strip(),
+            )
         )
     except AIServiceError as exc:
         _raise_ai_http_error(exc)
@@ -1088,9 +1094,11 @@ def ask_ai_about_document(
         )
 
     try:
-        answer = answer_document_question(
-            chunks=[(chunk.order_index, chunk.content) for chunk in chunks],
-            user_question=payload.question,
+        answer = validate_document_question_answer(
+            answer_document_question(
+                chunks=[(chunk.order_index, chunk.content) for chunk in chunks],
+                user_question=payload.question,
+            )
         )
     except AIServiceError as exc:
         _raise_ai_http_error(exc)
