@@ -62,7 +62,7 @@ The preflight fails closed unless it verifies:
 - presence, without values, of required production environment keys;
 - PostgreSQL readiness and Redis `PONG`;
 - independent backend and worker database connections using non-superuser, `NOBYPASSRLS` roles;
-- schema usage, CRUD privileges on the 14 runtime tables, and required runtime sequence privileges;
+- schema usage, CRUD privileges on the 15 runtime tables, and required runtime sequence privileges;
 - exactly one responding Celery worker; and
 - sanitized active, reserved, scheduled, broker-queued, and early-acknowledged repair-task counts.
 
@@ -83,7 +83,7 @@ No task is purged, revoked, terminated, or discarded. A nonzero broker queue blo
 
 ## Supabase runtime RLS connection
 
-Both `backend` and `worker` must use the Supabase pooler connection for the same dedicated `app_user` role. Configure `DATABASE_URL` with TLS and PgBouncer-compatible settings through the protected production environment; never commit or print the password. Use the pooler hostname, region, port, and custom-role username shown by the project's Supabase dashboard; a non-secret shape is `postgresql+psycopg://app_user.<project-ref>:<url-encoded-password>@<pooler-host>:6543/postgres?sslmode=require`. The role must have `LOGIN NOSUPERUSER NOBYPASSRLS`, no role memberships, `USAGE` on `public`, and CRUD only on the 14 application runtime tables. The checked schema is UUID-only and needs no sequences, so preflight rejects a runtime-table sequence dependency until its minimum privilege receives separate review.
+Both `backend` and `worker` must use the Supabase pooler connection for the same dedicated `app_user` role. Configure `DATABASE_URL` with TLS and PgBouncer-compatible settings through the protected production environment; never commit or print the password. Use the pooler hostname, region, port, and custom-role username shown by the project's Supabase dashboard; a non-secret shape is `postgresql+psycopg://app_user.<project-ref>:<url-encoded-password>@<pooler-host>:6543/postgres?sslmode=require`. The role must have `LOGIN NOSUPERUSER NOBYPASSRLS`, no role memberships, `USAGE` on `public`, and CRUD only on the 15 application runtime tables. The checked schema is UUID-only and needs no sequences, so preflight rejects a runtime-table sequence dependency until its minimum privilege receives separate review.
 
 Apply grants only through a separately approved privileged connection. The intended grant shape is:
 
@@ -122,7 +122,7 @@ During automatic rollback, a busy replacement worker is never forced down. The s
 
 The strict production preflight intentionally accepts only the final `NOBYPASSRLS` runtime. It is not a cutover tool and must not be weakened to admit the legacy `postgres/BYPASSRLS` state. Use the manual **RLS runtime protected transition** workflow once, from reviewed `main`, under the protected `production` environment.
 
-Before approval, independently verify the submitted current source SHAs and immutable digests, target SHA, host platform, rollback images, and both protected database secrets. The workflow fails before service mutation unless the candidate pooler credential authenticates, the privileged operator connection is separate and authorized, the document null/blank-owner aggregate is zero, and the app role reconciles to the exact runtime contract. Reconciliation revokes broad table and sequence privileges, denies `users` and `alembic_version`, and grants CRUD only on the 14 runtime tables. It does not modify policies, schemas, rows, or migrations.
+Before approval, independently verify the submitted current source SHAs and immutable digests, target SHA, host platform, rollback images, and both protected database secrets. The workflow fails before service mutation unless the candidate pooler credential authenticates, the privileged operator connection is separate and authorized, the document null/blank-owner aggregate is zero, and the app role reconciles to the exact runtime contract. Reconciliation revokes broad table and sequence privileges, denies `users` and `alembic_version`, and grants CRUD only on the 15 runtime tables. It does not modify policies, schemas, rows, or migrations.
 
 The controlled states are:
 

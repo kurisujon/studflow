@@ -18,7 +18,7 @@ RUNTIME_TABLES = (
     "documents", "user_preferences", "ai_conversations", "summaries",
     "flashcards", "document_chunks", "quizzes", "quiz_attempts",
     "related_videos", "study_annotations", "ai_history", "ai_messages",
-    "quiz_questions", "ai_message_citations",
+    "quiz_questions", "ai_message_citations", "flashcard_reviews",
 )
 DENIED_TABLES = ("users", "alembic_version")
 ROLE_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")

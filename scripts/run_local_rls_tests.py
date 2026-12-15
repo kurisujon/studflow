@@ -34,6 +34,7 @@ RUNTIME_TABLES = (
     "ai_messages",
     "quiz_questions",
     "ai_message_citations",
+    "flashcard_reviews",
 )
 
 RLS_TEST_PATHS = (

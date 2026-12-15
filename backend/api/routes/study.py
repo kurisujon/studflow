@@ -46,7 +46,8 @@ def review_flashcard_endpoint(
     updated_flashcard = review_flashcard(
         session=session,
         flashcard_id=flashcard_id,
-        rating=request.rating
+        rating=request.rating,
+        clerk_user_id=current_user.clerk_user_id,
     )
 
     return updated_flashcard

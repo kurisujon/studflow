@@ -14,6 +14,7 @@ from sqlalchemy import (
     Index,
     UniqueConstraint,
     bindparam,
+    func,
     text,
 )
 from sqlalchemy.types import UserDefinedType
@@ -120,6 +121,16 @@ class User(SQLModel, table=True):
 
 class UserPreferences(SQLModel, table=True):
     __tablename__ = "user_preferences"
+    __table_args__ = (
+        CheckConstraint(
+            "scheduler_algorithm IN ('sm2', 'fsrs')",
+            name="ck_user_preferences_scheduler_algorithm",
+        ),
+        CheckConstraint(
+            "desired_retention >= 0.70 AND desired_retention <= 0.97",
+            name="ck_user_preferences_desired_retention",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -132,6 +143,17 @@ class UserPreferences(SQLModel, table=True):
     daily_review_goal: int = Field(default=20)
     # 2.5 is standard SM-2. Lower = harder (cards appear sooner).
     sm2_aggressiveness: float = Field(default=2.5) 
+    scheduler_algorithm: str = Field(
+        default="sm2",
+        max_length=16,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'sm2'")},
+    )
+    desired_retention: float = Field(
+        default=0.90,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("0.90")},
+    )
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), sa_column=Column(DateTime(timezone=True), nullable=False))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), sa_column=Column(DateTime(timezone=True), nullable=False))
 
@@ -204,6 +226,10 @@ class Document(SQLModel, table=True):
     summary: Optional["Summary"] = Relationship(back_populates="document")
     chunks: list["DocumentChunk"] = Relationship(back_populates="document")
     flashcards: list["Flashcard"] = Relationship(back_populates="document")
+    flashcard_reviews: list["FlashcardReview"] = Relationship(
+        back_populates="document",
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
     quiz: Optional["Quiz"] = Relationship(back_populates="document")
     quiz_attempts: list["QuizAttempt"] = Relationship(back_populates="document")
     related_videos: list["RelatedVideo"] = Relationship(back_populates="document")
@@ -243,6 +269,24 @@ class Summary(SQLModel, table=True):
 
 class Flashcard(SQLModel, table=True):
     __tablename__ = "flashcards"
+    __table_args__ = (
+        CheckConstraint(
+            "fsrs_state IN ('new', 'learning', 'review', 'relearning')",
+            name="ck_flashcards_fsrs_state",
+        ),
+        CheckConstraint(
+            "fsrs_stability IS NULL OR fsrs_stability > 0",
+            name="ck_flashcards_fsrs_stability",
+        ),
+        CheckConstraint(
+            "fsrs_difficulty IS NULL OR (fsrs_difficulty >= 1.0 AND fsrs_difficulty <= 10.0)",
+            name="ck_flashcards_fsrs_difficulty",
+        ),
+        CheckConstraint(
+            "fsrs_lapses >= 0",
+            name="ck_flashcards_fsrs_lapses",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -262,11 +306,156 @@ class Flashcard(SQLModel, table=True):
     interval: int = Field(default=0, nullable=False)  # Days until next review
     repetition: int = Field(default=0, nullable=False) # Number of consecutive successful reviews
     easiness_factor: float = Field(default=2.5, nullable=False) # SM-2 easiness factor multiplier
+
+    # FSRS-6 shadow / active scheduling fields
+    fsrs_state: str = Field(
+        default="new",
+        max_length=16,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'new'")},
+    )
+    fsrs_stability: Optional[float] = Field(default=None, nullable=True)
+    fsrs_difficulty: Optional[float] = Field(default=None, nullable=True)
+    fsrs_lapses: int = Field(
+        default=0,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("0")},
+    )
+    fsrs_last_review_at: Optional[datetime] = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
+    fsrs_next_review_date: Optional[datetime] = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
     
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), sa_column=Column(DateTime(timezone=True), nullable=False))
 
     # Relationships
     document: Optional[Document] = Relationship(back_populates="flashcards")
+    reviews: list["FlashcardReview"] = Relationship(
+        back_populates="flashcard",
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
+
+
+# ---------------------------------------------------------------------------
+# FlashcardReview
+# ---------------------------------------------------------------------------
+
+
+class FlashcardReview(SQLModel, table=True):
+    __tablename__ = "flashcard_reviews"
+    __table_args__ = (
+        CheckConstraint(
+            "rating IN ('again', 'hard', 'good', 'easy')",
+            name="ck_flashcard_reviews_rating",
+        ),
+        CheckConstraint(
+            "scheduler_used IN ('sm2', 'fsrs')",
+            name="ck_flashcard_reviews_scheduler_used",
+        ),
+        CheckConstraint(
+            "elapsed_days >= 0",
+            name="ck_flashcard_reviews_elapsed_days",
+        ),
+        CheckConstraint(
+            "scheduled_days >= 1",
+            name="ck_flashcard_reviews_scheduled_days",
+        ),
+        CheckConstraint(
+            "review_duration_ms IS NULL OR "
+            "(review_duration_ms >= 0 AND review_duration_ms <= 3600000)",
+            name="ck_flashcard_reviews_duration_ms",
+        ),
+        CheckConstraint(
+            "state_before IN ('new', 'learning', 'review', 'relearning')",
+            name="ck_flashcard_reviews_state_before",
+        ),
+        CheckConstraint(
+            "state_after IN ('new', 'learning', 'review', 'relearning')",
+            name="ck_flashcard_reviews_state_after",
+        ),
+        CheckConstraint(
+            "stability_after IS NULL OR stability_after > 0",
+            name="ck_flashcard_reviews_stability_after",
+        ),
+        CheckConstraint(
+            "difficulty_after IS NULL OR "
+            "(difficulty_after >= 1.0 AND difficulty_after <= 10.0)",
+            name="ck_flashcard_reviews_difficulty_after",
+        ),
+        CheckConstraint(
+            "shadow_scheduled_days IS NULL OR shadow_scheduled_days >= 1",
+            name="ck_flashcard_reviews_shadow_scheduled_days",
+        ),
+        CheckConstraint(
+            "shadow_stability IS NULL OR shadow_stability > 0",
+            name="ck_flashcard_reviews_shadow_stability",
+        ),
+        CheckConstraint(
+            "shadow_difficulty IS NULL OR "
+            "(shadow_difficulty >= 1.0 AND shadow_difficulty <= 10.0)",
+            name="ck_flashcard_reviews_shadow_difficulty",
+        ),
+        CheckConstraint(
+            "shadow_state IS NULL OR "
+            "shadow_state IN ('new', 'learning', 'review', 'relearning')",
+            name="ck_flashcard_reviews_shadow_state",
+        ),
+        Index(
+            "ix_flashcard_reviews_flashcard_reviewed_at",
+            "flashcard_id",
+            text("reviewed_at DESC"),
+            text("id DESC"),
+        ),
+        Index(
+            "ix_flashcard_reviews_document_reviewed_at",
+            "document_id",
+            text("reviewed_at DESC"),
+        ),
+    )
+
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
+        nullable=False,
+    )
+    flashcard_id: uuid.UUID = Field(
+        foreign_key="flashcards.id",
+        ondelete="CASCADE",
+        nullable=False,
+    )
+    document_id: uuid.UUID = Field(
+        foreign_key="documents.id",
+        ondelete="CASCADE",
+        nullable=False,
+    )
+    rating: str = Field(max_length=16, nullable=False)
+    scheduler_used: str = Field(max_length=16, nullable=False)
+    reviewed_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        sa_column=Column(
+            DateTime(timezone=True),
+            nullable=False,
+            server_default=func.now(),
+        ),
+    )
+    elapsed_days: float = Field(nullable=False)
+    scheduled_days: int = Field(nullable=False)
+    review_duration_ms: Optional[int] = Field(default=None, nullable=True)
+    state_before: str = Field(max_length=16, nullable=False)
+    state_after: str = Field(max_length=16, nullable=False)
+    stability_after: Optional[float] = Field(default=None, nullable=True)
+    difficulty_after: Optional[float] = Field(default=None, nullable=True)
+    shadow_scheduled_days: Optional[int] = Field(default=None, nullable=True)
+    shadow_stability: Optional[float] = Field(default=None, nullable=True)
+    shadow_difficulty: Optional[float] = Field(default=None, nullable=True)
+    shadow_state: Optional[str] = Field(default=None, max_length=16, nullable=True)
+
+    flashcard: Optional[Flashcard] = Relationship(back_populates="reviews")
+    document: Optional[Document] = Relationship(back_populates="flashcard_reviews")
 
 
 # ---------------------------------------------------------------------------
