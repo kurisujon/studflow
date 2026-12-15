@@ -72,7 +72,7 @@ The runtime path for documents:
 **Canonical certified baseline: `c3_baseline_v2`**
 *   24 / 24 completed cases.
 *   Zero infrastructure failures.
-*   Generation: `gemini-3.5-flash-lite`
+*   Generation: `gemini-2.5-flash`
 *   Judge: `gemini-3.5-flash-lite`
 *   Status: `CERTIFIED_C3_BASELINE`
 *   C4 groundedness: `c4_metrics.json`
