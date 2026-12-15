@@ -1,3 +1,5 @@
+import argparse
+from collections.abc import Sequence
 import time
 from pathlib import Path
 import sys
@@ -18,7 +20,24 @@ RETRIEVAL_RUN_DIR = "backend/eval/results/live_72b513d6"
 CALL_SPACING_SECONDS = 15
 
 
-def main():
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run resumable C3 answer evaluation.")
+    parser.add_argument(
+        "--run-dir",
+        default=RUN_DIR,
+        help="Directory for C3 evaluation artifacts (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--sleep",
+        type=float,
+        default=CALL_SPACING_SECONDS,
+        help="Seconds to sleep between provider calls (default: %(default)s).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None):
+    args = parse_args(argv)
     config = RunConfig(
         dataset_version="c1-v1",
         corpus_version="v1",
@@ -32,7 +51,7 @@ def main():
         judge_model=JUDGE_MODEL,
     )
 
-    runner = C3Runner(RUN_DIR, config)
+    runner = C3Runner(args.run_dir, config)
 
     original_execute_pipeline = runner.execute_pipeline
     original_execute_c3 = runner.execute_c3
@@ -42,14 +61,14 @@ def main():
         res = original_execute_pipeline(case, retrieved_chunks)
         # Abstentions with no retrieved chunks make no provider call.
         if retrieved_chunks:
-            time.sleep(CALL_SPACING_SECONDS)
+            time.sleep(args.sleep)
         return res
 
     def execute_c3_with_sleep(case, pipeline_output):
         print(f"Running C3 judge for {case['id']}...")
         res = original_execute_c3(case, pipeline_output)
         if any(f.match_type == "semantic" for f in res.fact_results):
-            time.sleep(CALL_SPACING_SECONDS)
+            time.sleep(args.sleep)
         return res
 
     runner.execute_pipeline = execute_pipeline_with_sleep
@@ -57,7 +76,7 @@ def main():
 
     retrieval_cases, golden_cases = load_data(RETRIEVAL_RUN_DIR)
 
-    print(f"Starting C3 run in {RUN_DIR} (generation={settings.gemini_model}, judge={JUDGE_MODEL})...")
+    print(f"Starting C3 run in {args.run_dir} (generation={settings.gemini_model}, judge={JUDGE_MODEL})...")
     runner.run(retrieval_cases, golden_cases)
     print("Run pass finished. Check manifest for status.")
 

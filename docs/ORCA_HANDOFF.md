@@ -21,7 +21,7 @@ The runtime path for documents:
 2. **Chunking:** Text is chunked with page-awareness.
 3. **Embedding:** `llm_provider._embed_contents` generates embeddings; stored in pgvector.
 4. **Retrieval:** `retrieval.py` fetches top-K chunks via exact-cosine or pgvector ANN.
-5. **Context & Generation:** `ai_chat.py` maps chunks to evidence IDs (`e_01`, `e_02`). Gemini (`gemini-2.5-flash`) generates structured `claim` outputs.
+5. **Context & Generation:** `ai_chat.py` maps chunks to evidence IDs (`e_01`, `e_02`). Gemini (`gemini-3.5-flash-lite`) generates structured `claim` outputs.
 6. **Citation Validation (B3):** LLM evaluates citations (`SUPPORTED`, `PARTIAL`, `UNSUPPORTED`).
 7. **Filtering (B6):** `PARTIAL` and `UNSUPPORTED` claims are stripped. If no claims survive, `INSUFFICIENT_EVIDENCE` is triggered.
 8. **Rendering:** Markdown is deterministically rendered from the surviving claims and returned.
@@ -72,7 +72,7 @@ The runtime path for documents:
 **Canonical certified baseline: `c3_baseline_v2`**
 *   24 / 24 completed cases.
 *   Zero infrastructure failures.
-*   Generation: `gemini-2.5-flash`
+*   Generation: `gemini-3.5-flash-lite`
 *   Judge: `gemini-3.5-flash-lite`
 *   Status: `CERTIFIED_C3_BASELINE`
 *   C4 groundedness: `c4_metrics.json`
@@ -80,7 +80,7 @@ The runtime path for documents:
 *   This is the frozen Phase C control baseline for all subsequent Phase D evaluations.
 
 ## 10. Provider / Quota State
-*   **GENERATION_MODEL:** `gemini-2.5-flash`
+*   **GENERATION_MODEL:** `gemini-3.5-flash-lite`
 *   **JUDGE_MODEL:** `gemini-3.5-flash-lite`
 *   **EMBEDDING_MODEL:** `gemini-embedding-2`
 *   **KEYS:** 3 keys loaded. They appear to belong to the *same* Google Cloud project, sharing a **hard 20 Requests-Per-Day limit** for the 2.5-flash free tier.

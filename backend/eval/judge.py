@@ -1,8 +1,9 @@
 """Shared LLM-judge helper for the C3/C4/C5 evaluators.
 
-Judges run on a dedicated model (distinct from the production generation model)
-so the pipeline never grades its own output, and so judge calls draw from a
-separate provider quota bucket.
+Both generation and evaluation judging currently use ``gemini-3.5-flash-lite``
+under free-tier rate limits (``gemini-3.1-flash-lite`` is weaker and scheduled
+for ``2027-05-07`` sunset). Deterministic C6 thresholds and exact-match checks
+guard against evaluation regressions.
 """
 from typing import TypeVar
 
