@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 import pytest
 
+from core.config import Settings
 import services.llm_provider as llm_provider
+from eval import run_c3, run_c4, run_c5
 from eval.answer.exceptions import InfrastructureError
 from eval.answer.models import (
     ChatAnswerStatus, ExpectedFact, MatchType, PipelineOutput, RunConfig, SemanticFactJudgment,
@@ -54,7 +56,8 @@ def fake_sdk():
 
     with patch.object(llm_provider, "_get_api_key", return_value="test-key"), \
          patch.object(llm_provider, "_get_client", side_effect=lambda api_key=None: FakeClient(installed["models"])), \
-         patch.object(llm_provider.time, "sleep"):
+         patch.object(llm_provider.time, "sleep"), \
+         patch.object(llm_provider, "_model_cooldowns", {}):
         yield install
 
 
@@ -154,6 +157,60 @@ def test_default_generation_uses_configured_model_chain(fake_sdk, monkeypatch):
         if not tried or tried[-1] != call["model"]:
             tried.append(call["model"])
     assert tried == [llm_provider.settings.gemini_model, "fallback-model"]
+
+
+def test_settings_default_gemini_model(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    assert Settings(_env_file=None).gemini_model == "gemini-3.5-flash-lite"
+
+
+def test_candidate_models_default_fallback_chain(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
+    monkeypatch.setattr(llm_provider.settings, "gemini_model", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(llm_provider.settings, "gemini_fallback_models", "")
+    monkeypatch.setattr(llm_provider, "_model_cooldowns", {})
+
+    assert llm_provider._candidate_models() == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    ]
+
+
+def test_candidate_models_deduplicates_primary_and_calls_sdk_once_on_non_retryable(
+    fake_sdk, monkeypatch
+):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
+    monkeypatch.setattr(llm_provider.settings, "gemini_model", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(llm_provider.settings, "gemini_fallback_models", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(llm_provider, "_model_cooldowns", {})
+    models = fake_sdk(RuntimeError("non-retryable"))
+
+    assert llm_provider._candidate_models() == ["gemini-3.5-flash-lite"]
+
+    with pytest.raises(llm_provider.AIServiceError):
+        llm_provider._generate_structured(prompt="p", response_schema=ConversationAnswer)
+
+    assert [c["model"] for c in models.calls] == ["gemini-3.5-flash-lite"]
+
+
+# ---------------------------------------------------------------------------
+# Eval runner CLIs: --run-dir and --sleep defaults and overrides
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("runner_mod", [run_c3, run_c4, run_c5])
+def test_eval_runner_parse_args_defaults_and_overrides(runner_mod):
+    defaults = runner_mod.parse_args([])
+    assert defaults.run_dir == runner_mod.RUN_DIR
+    assert defaults.sleep == runner_mod.CALL_SPACING_SECONDS == 15
+
+    overridden = runner_mod.parse_args([
+        "--run-dir", "backend/eval/results/candidates/m1_test",
+        "--sleep", "2.5",
+    ])
+    assert overridden.run_dir == "backend/eval/results/candidates/m1_test"
+    assert overridden.sleep == 2.5
 
 
 # ---------------------------------------------------------------------------

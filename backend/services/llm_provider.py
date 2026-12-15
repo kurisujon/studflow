@@ -99,15 +99,15 @@ def _candidate_models() -> list[str]:
     ]
     primary = os.getenv("GEMINI_MODEL") or settings.gemini_model
 
-    # If fallback models are not explicitly configured, provide modern resilient defaults
+    # If fallback models are not explicitly configured, fall back to Gemini 3.1 Flash-Lite
     if not fallback_models:
         fallback_models = [
-            m for m in ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.7-flash"]
+            m for m in ["gemini-3.1-flash-lite"]
             if m != primary
         ]
 
     models = [primary, *fallback_models]
-    clean_models = [m for m in models if m]
+    clean_models = list(dict.fromkeys(m for m in models if m))
     active = [m for m in clean_models if not _is_model_cooling_down(m)]
     cooling = [m for m in clean_models if _is_model_cooling_down(m)]
     return active + cooling
