@@ -13,6 +13,8 @@ from schemas.domain import (
     ClaimProvenance,
     ConversationAnswerMode,
     ConversationGenerationPath,
+    DomainTutorAnswer,
+    TutorStage,
 )
 from services.ai_service import (
     ComprehensiveSummary,
@@ -23,6 +25,7 @@ from services.ai_service import (
     SelectionExplanation,
     SuggestedFlashcard,
     SupportingChunk,
+    TutorTurnAnswer,
 )
 
 
@@ -564,6 +567,118 @@ def validate_conversation_answer(
         answer_mode=answer_mode,
         clarification_question=clarification_question,
         generation_path=generation_path,
+    )
+
+
+_VALID_TUTOR_ASSESSMENTS = {"correct", "partial", "incorrect"}
+
+
+def validate_tutor_answer(
+    raw: TutorTurnAnswer,
+    available_ids: Set[str],
+    *,
+    stage: TutorStage,
+    hint_level: int,
+    active_target_concept: str | None = None,
+) -> DomainTutorAnswer:
+    """Validate and sanitize a Socratic tutor turn under STRICT_DOCUMENT invariants."""
+    if stage == "check":
+        if raw.assessment not in _VALID_TUTOR_ASSESSMENTS:
+            raise ValueError(
+                "Tutor check stage requires assessment to be 'correct', 'partial', or 'incorrect'."
+            )
+        assessment = raw.assessment
+    else:
+        assessment = None
+
+    cleaned_target_concept = sanitize_model_text(
+        _strip_model_citation_markers(raw.target_concept),
+        strip_bare_urls=True,
+    )[:255]
+    if not cleaned_target_concept and stage != "probe" and active_target_concept:
+        cleaned_target_concept = sanitize_model_text(
+            _strip_model_citation_markers(active_target_concept),
+            strip_bare_urls=True,
+        )[:255]
+    if not cleaned_target_concept:
+        raise ValueError("Tutor answer requires a non-empty target_concept.")
+
+    if stage == "reveal" or (stage == "check" and assessment == "correct"):
+        cleaned_guiding_question = None
+    elif raw.guiding_question is not None:
+        cleaned_guiding_question = (
+            sanitize_model_text(
+                _strip_model_citation_markers(raw.guiding_question),
+                strip_bare_urls=True,
+            )[:500]
+            or None
+        )
+    else:
+        cleaned_guiding_question = None
+
+    valid_claims: list[DomainGroundedClaim] = []
+    for raw_claim in raw.claims:
+        cleaned_claim_text = sanitize_model_text(
+            _strip_model_citation_markers(raw_claim.claim_text),
+            strip_bare_urls=True,
+        )
+        try:
+            domain_claim = DomainGroundedClaim(
+                claim_text=cleaned_claim_text,
+                cited_evidence_ids=raw_claim.cited_evidence_ids,
+                provenance=raw_claim.provenance,
+            )
+        except ValueError:
+            continue
+
+        for eid in domain_claim.cited_evidence_ids:
+            if not eid.startswith("e_"):
+                raise ValueError(f"Cross-provenance Evidence ID reference: {eid}")
+            if eid not in available_ids:
+                raise ValueError(f"Invalid Evidence ID reference: {eid}")
+
+        valid_claims.append(domain_claim)
+
+    if not raw.evidence_sufficient:
+        return DomainTutorAnswer(
+            claims=[],
+            evidence_sufficient=False,
+            stage=stage,
+            hint_level=hint_level,
+            assessment=assessment,
+            guiding_question=cleaned_guiding_question,
+            target_concept=cleaned_target_concept,
+            suggested_followups=[],
+        )
+
+    if not valid_claims or any(
+        claim.provenance != ClaimProvenance.DOCUMENT
+        for claim in valid_claims
+    ):
+        raise ValueError("Tutor generation permits only document claims.")
+    if any(not claim.cited_evidence_ids for claim in valid_claims):
+        raise ValueError("Tutor document claims require at least one source reference.")
+
+    suggested_followups: list[str] = []
+    for item in raw.suggested_followups:
+        cleaned_followup = sanitize_model_text(
+            _strip_model_citation_markers(item),
+            strip_bare_urls=True,
+        )[:160]
+        if cleaned_followup and cleaned_followup not in suggested_followups:
+            suggested_followups.append(cleaned_followup)
+        if len(suggested_followups) == 4:
+            break
+
+    return DomainTutorAnswer(
+        claims=valid_claims,
+        evidence_sufficient=True,
+        stage=stage,
+        hint_level=hint_level,
+        assessment=assessment,
+        guiding_question=cleaned_guiding_question,
+        target_concept=cleaned_target_concept,
+        suggested_followups=suggested_followups,
     )
 
 from schemas.domain import (

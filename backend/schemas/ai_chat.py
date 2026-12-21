@@ -7,13 +7,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from schemas.domain import TutorAssessment, TutorMetadata, TutorStage
+
 
 MessageRole = Literal["user", "assistant", "system"]
 RetrievalMode = Literal["document", "web", "hybrid"]
 InteractionMode = Literal["explain", "tutor"]
 TutorAction = Literal["auto", "hint", "reveal", "new_question"]
-TutorStage = Literal["probe", "check", "hint", "reveal"]
-TutorAssessment = Literal["correct", "partial", "incorrect"]
 
 class ChatAnswerStatus(str, Enum):
     ANSWERED = "ANSWERED"
@@ -93,23 +93,8 @@ class CitationPassageResponse(BaseModel):
     note: str | None = None
 
 
-class TutorMetadataResponse(BaseModel):
-    stage: TutorStage
-    hint_level: int = Field(ge=0, le=3)
-    max_hints: int = Field(default=3, ge=1, le=3)
-    assessment: TutorAssessment | None = None
-    target_concept: str = Field(min_length=1, max_length=255)
-    allow_hint: bool
-    allow_reveal: bool
-    allow_new_question: bool
-
-    @field_validator("target_concept")
-    @classmethod
-    def normalize_target_concept(cls, value: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("target_concept is required.")
-        return normalized
+class TutorMetadataResponse(TutorMetadata):
+    """API response schema reconciled with canonical TutorMetadata."""
 
 
 class MessageResponse(BaseModel):

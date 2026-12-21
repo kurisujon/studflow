@@ -110,6 +110,7 @@ class ConversationAnswerMode(str, Enum):
     CLARIFICATION = "clarification"
     INSUFFICIENT = "insufficient"
     WEB = "web"
+    TUTOR = "tutor"
 
 
 class ConversationRequestScope(str, Enum):
@@ -125,6 +126,7 @@ class ConversationGenerationPath(str, Enum):
     CLARIFICATION = "clarification"
     COMPOSITE = "composite"
     WEB = "web"
+    TUTOR = "tutor"
 
 
 class ClaimProvenance(str, Enum):
@@ -247,3 +249,36 @@ class TutorMetadata(BaseModel):
         if not cleaned:
             raise ValueError("target_concept cannot be empty")
         return cleaned
+
+
+class DomainTutorAnswer(BaseModel):
+    claims: List[DomainGroundedClaim]
+    evidence_sufficient: bool
+    stage: TutorStage
+    hint_level: int = Field(ge=0, le=3)
+    assessment: TutorAssessment | None = None
+    guiding_question: str | None = None
+    target_concept: str = Field(min_length=1, max_length=255)
+    suggested_followups: List[str] = Field(default_factory=list)
+
+    @field_validator("target_concept")
+    @classmethod
+    def validate_target_concept(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("target_concept cannot be empty")
+        return cleaned[:255]
+
+    @field_validator("guiding_question")
+    @classmethod
+    def validate_guiding_question(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned[:500] or None
+
+    @field_validator("suggested_followups")
+    @classmethod
+    def validate_followups(cls, value: List[str]) -> List[str]:
+        cleaned = [item.strip()[:160] for item in value if item.strip()]
+        return cleaned[:4]

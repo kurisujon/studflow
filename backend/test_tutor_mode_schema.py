@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 import uuid
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -23,7 +24,9 @@ from models.tables import (
 from schemas.ai_chat import SendMessageRequest, TutorMetadataResponse
 from schemas.domain import TutorMetadata
 from services.ai_chat import (
+    TutorActionNotAllowedError,
     TutorModeDisabledError,
+    TutorRetrievalModeConflictError,
     _persist_conversation_turn,
     list_messages,
     send_conversation_message,
@@ -146,15 +149,32 @@ class TutorModeSchemaTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 422)
 
-    def test_temporary_unconditional_409_on_tutor_mode_until_f3_1b(self) -> None:
-        # Temporary fail-closed PR-F3.1a behavior; PR-F3.1b replaces this unconditional
-        # 409 with tutor_mode_enabled + retrieval_mode == "document" + allow_* gates.
+    def _message_count(self) -> int:
+        with Session(self.engine) as session:
+            return len(
+                session.exec(
+                    select(AIMessage).where(AIMessage.conversation_id == self.conv_id)
+                ).all()
+            )
+
+    def test_tutor_mode_409_guards_persist_zero_rows_and_make_zero_llm_calls(self) -> None:
         self._override_deps()
         client = TestClient(app)
 
-        for flag_state in (False, True):
-            with patch.object(settings, "tutor_mode_enabled", flag_state):
-                resp = client.post(
+        with (
+            patch("services.ai_chat._open_session", side_effect=self._open_sqlite_session),
+            patch("services.ai_chat.commit_and_reassert_rls", side_effect=self._commit_sqlite),
+            patch(
+                "services.ai_chat.get_document_index_readiness",
+                return_value=SimpleNamespace(is_ready=True, is_repairable=False),
+            ),
+            patch("services.ai_chat.generate_query_embedding") as mock_embed,
+            patch("services.ai_service._generate_structured") as mock_service_llm,
+            patch("services.llm_provider._generate_structured") as mock_provider_llm,
+        ):
+            # 1. Feature flag disabled -> HTTP 409 / TutorModeDisabledError
+            with patch.object(settings, "tutor_mode_enabled", False):
+                resp_off = client.post(
                     f"/api/ai/conversations/{self.conv_id}/messages",
                     json={
                         "question": "Quiz me on ATP",
@@ -162,7 +182,7 @@ class TutorModeSchemaTests(unittest.TestCase):
                         "tutor_action": "auto",
                     },
                 )
-                self.assertEqual(resp.status_code, 409)
+                self.assertEqual(resp_off.status_code, 409)
                 with self.assertRaises(TutorModeDisabledError):
                     send_conversation_message(
                         conversation_id=self.conv_id,
@@ -170,6 +190,52 @@ class TutorModeSchemaTests(unittest.TestCase):
                         question="Quiz me on ATP",
                         interaction_mode="tutor",
                     )
+
+            # 2. Flag enabled + non-document retrieval -> HTTP 409 / TutorRetrievalModeConflictError
+            with patch.object(settings, "tutor_mode_enabled", True):
+                for bad_retrieval in ("web", "hybrid"):
+                    resp_mode = client.post(
+                        f"/api/ai/conversations/{self.conv_id}/messages",
+                        json={
+                            "question": "Quiz me on ATP",
+                            "retrieval_mode": bad_retrieval,
+                            "interaction_mode": "tutor",
+                            "tutor_action": "auto",
+                        },
+                    )
+                    self.assertEqual(resp_mode.status_code, 409)
+                    with self.assertRaises(TutorRetrievalModeConflictError):
+                        send_conversation_message(
+                            conversation_id=self.conv_id,
+                            clerk_user_id=self.owner,
+                            question="Quiz me on ATP",
+                            retrieval_mode=bad_retrieval,
+                            interaction_mode="tutor",
+                        )
+
+                # 3. Flag enabled + disallowed action on initial turn -> HTTP 409 / TutorActionNotAllowedError
+                resp_action = client.post(
+                    f"/api/ai/conversations/{self.conv_id}/messages",
+                    json={
+                        "question": "Give me a hint",
+                        "interaction_mode": "tutor",
+                        "tutor_action": "hint",
+                    },
+                )
+                self.assertEqual(resp_action.status_code, 409)
+                with self.assertRaises(TutorActionNotAllowedError):
+                    send_conversation_message(
+                        conversation_id=self.conv_id,
+                        clerk_user_id=self.owner,
+                        question="Give me a hint",
+                        interaction_mode="tutor",
+                        tutor_action="hint",
+                    )
+
+        self.assertEqual(self._message_count(), 0)
+        mock_embed.assert_not_called()
+        mock_service_llm.assert_not_called()
+        mock_provider_llm.assert_not_called()
 
     def test_aimessage_column_metadata_and_check_constraint(self) -> None:
         interaction_col = AIMessage.__table__.c.interaction_mode
@@ -206,6 +272,7 @@ class TutorModeSchemaTests(unittest.TestCase):
             self.assertEqual(stored_mode, "explain")
 
     def test_tutor_metadata_schema_validation_bounds(self) -> None:
+        self.assertTrue(issubclass(TutorMetadataResponse, TutorMetadata))
         meta = TutorMetadata(
             stage="hint",
             hint_level=1,
@@ -217,6 +284,8 @@ class TutorModeSchemaTests(unittest.TestCase):
             allow_new_question=True,
         )
         self.assertEqual(meta.target_concept, "Oxidative phosphorylation")
+        reconciled = TutorMetadataResponse.model_validate(meta.model_dump())
+        self.assertEqual(reconciled.target_concept, "Oxidative phosphorylation")
 
         with self.assertRaises(ValidationError):
             TutorMetadata(
