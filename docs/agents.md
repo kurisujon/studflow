@@ -119,7 +119,7 @@ request -> Vikir PLAN -> [Tiered Plan Gate] -> Kayden BUILD -> Selene TEST -> Vi
   - **After the trial period:** Tier 2 tasks and ambiguous tasks still require human approval of Vikir's written plan before Kayden starts; clear Tier 0 and Tier 1 tasks may proceed directly to Kayden after Vikir records the written plan.
   - Material scope, contract, or architecture changes always require a revised plan and fresh human approval.
 - **Serial implementation:** Vikir dispatches one implementation task at a time to Kayden. Read-only investigation may run independently, but implementation never runs concurrently across overlapping or shared-contract tasks.
-- **Retry limit:** **Three attempts in total** (initial implementation attempt plus **two fix cycles**: `Selene fail -> Vikir -> Kayden -> Selene`). If the third attempt still fails, Vikir stops implementation and escalates to the human with the failing output, evidence, remaining risks, and a recommended scope or plan decision. Every corrective change requires fresh self-test evidence and fresh Selene verification.
+- **Retry limit:** **Three attempts in total** (initial implementation attempt plus **two fix cycles**: `Selene fail -> Vikir -> Kayden -> Selene`). If the third attempt still fails, Vikir stops implementation and escalates to the human with the failing output, evidence, remaining risks, and a recommended scope or plan decision. Every corrective change requires fresh self-test evidence and fresh Selene verification. Infrastructure dispatch failures occurring before a bot runs (such as unknown or retired model IDs, Orca tool-directory errors, or server restarts before work begins) do **not** count as review or implementation attempts, against the 3-attempt retry limit, or against a single-use model allowance.
 - **State lives in artifacts, not chat memory:** The written plan/brief, branch and commit SHA, Selene's verification report, and Vikir's review record. Each handoff message must include the branch and commit SHA.
 - **No skipped stages:** Vikir may not skip a stage to save time.
 
@@ -151,7 +151,7 @@ Every task report uses this format:
 - **Not run and why**
 - **Deviations and blockers**
 - **Risks and open questions**
-- **Quota used** (Gemini, Claude/GPT, and Argon bucket percentages before and after the task)
+- **Quota used** (model used, turn count, Claude Opus 5.5 usage, and live Gemini API call count — Antigravity CLI bucket percentages are tracked by the human and not exposed to bot shell tools)
 
 ### Review Record (Vikir)
 For every review after Selene passes, Vikir records:
@@ -165,6 +165,26 @@ For every review after Selene passes, Vikir records:
 
 A passing review is necessary but does not replace required human merge/deploy approval.
 
+### `HUMAN ACTION REQUEST` Format
+Whenever a required action must be run by the human (such as Docker RLS/Alembic checks, live Gemini evals, pushes, GitHub PRs/merges, or production steps), bots (**Vikir**, **Kayden**, **Selene**) must never just say "human-run" and stop — post a structured `HUMAN ACTION REQUEST` containing all 8 required fields:
+
+- **Why:** What it unblocks, and what happens if skipped.
+- **Where:** Exact execution surface (`PowerShell`, `WSL`, browser page, or GitHub UI — never ambiguous).
+- **Run:** Copy-pasteable command block (one block per terminal, zero placeholders) or numbered click steps for UI actions.
+- **Expect:** Exact success output/exit code and what failure looks like.
+- **Paste back:** Exact lines or files for the human to return (never vague "the output").
+- **Time/quota:** Gemini API quota / Docker usage, estimated duration, and whether before/after 16:00 Manila quota reset matters.
+- **Safe to repeat:** `yes` or `no` (including half-failure recovery instructions when `no`).
+- **After this:** Next bot workflow step and who gets dispatched.
+
+Mandatory rules for every `HUMAN ACTION REQUEST`:
+1. Separate labeled **PowerShell** vs **WSL** blocks — never mix Windows PowerShell and WSL bash commands in the same block.
+2. Always use full absolute paths — never rely on a shell's current working directory (`cwd`).
+3. Never print or ask the human to paste any API key, token, or `.env` value.
+4. If a command requires an owner-only value (for example PR number, project name, or idle key), ask for it in one short line first before posting the command block.
+5. Post one request at a time — never stack multiple independent `HUMAN ACTION REQUEST` blocks in a single turn.
+6. If ownership of a step is unclear, stop and ask the human before dispatching anyone.
+
 ---
 
 ## Test Matrix (Selene)
@@ -177,14 +197,19 @@ All test commands run through WSL (`.venv/bin/python`), not PowerShell.
 | Any frontend change | `tsc --noEmit`, `npm run lint`, `npm run build` (with the placeholder Clerk env vars used in CI) |
 | Scripts / CI / compose | `scripts/tests` unittest suite, `git diff --check` |
 | Migration, models, RLS, new runtime table | `scripts/run_local_rls_tests.py` (both live RLS suites), migration upgrade/downgrade/upgrade, `scripts/tests/test_runtime_tables_sync.py` |
-| Prompt, model, retrieval, sanitizer, citation changes | all of the above plus live C3 -> C5 (`backend/eval/run_c3.py` -> `backend/eval/run_c5.py`), `backend/eval/run_c6.py` against the baseline, and `backend/eval/test_prompt_injection.py` |
+| Prompt, model, retrieval, sanitizer, citation changes | all of the above plus live C3 -> C5 (`backend/eval/run_c3.py` -> `backend/eval/run_c5.py`), `backend/eval/run_c6.py` against the baseline, `backend/eval/test_prompt_injection.py`, and `backend/eval/run_injection.py` |
 | Docs only | `git diff --check`, links and paths in the changed docs exist |
 
-**Live evaluation suite rules:**
-- Live suites require **both** a matching row in this Test Matrix **and** explicit authorization in Vikir's dispatch brief.
-- Live suites consume free-tier Gemini quota, so run them **once per merge candidate**, not per fix cycle.
+**Human-run boundaries & live evaluation suite rules:**
+- **Human-run execution boundaries:** **Docker verification** (`scripts/run_local_rls_tests.py`, live Postgres Alembic upgrade/downgrade/upgrade round-trips) and **live Gemini API evaluation runs** (`backend/eval/run_c3.py`, `backend/eval/run_c4.py`, `backend/eval/run_c5.py`, `backend/eval/run_injection.py`) are **human-run only** — bots never execute them directly and instead request them via `HUMAN ACTION REQUEST` when required.
+- **Docker evidence provenance:** Host Docker verification logs live outside the task worktree and must record the verified worktree `HEAD` commit SHA and clean `git status` (for example in `commit.txt`).
+- **Live suite authorization & cadence:** Live suites require **both** a matching row in this Test Matrix **and** explicit authorization in Vikir's dispatch brief. Because live suites consume free-tier Gemini quota, run them **once per merge candidate**, not per fix cycle.
+- **Gemini free-tier live-gate rules:**
+  - Live generation and judge calls currently use `gemini-3.5-flash-lite` (15 RPM / 500 RPD per Google Cloud project; daily RPD resets at 16:00 Manila / midnight Pacific).
+  - During live eval gates, pin `GEMINI_FALLBACK_MODELS` to the primary model (`gemini-3.5-flash-lite`) to prevent silent fallback to a weaker model.
+  - Treat HTTP `429` rate-limit exhaustion as `BLOCKED` (neither `PASS` nor `FAIL`) — stop immediately without retry loops and resume after quota reset.
+  - Free-tier Google Search grounding returns instant `429` errors; keep `WEB_GROUNDING_ENABLED=false` on free-tier keys.
 - **Never regenerate frozen evaluation baselines** or frozen evaluation outputs.
-- **Prompt-injection suite note:** The matrix currently cites `backend/eval/test_prompt_injection.py` because `run_injection.py` is on the unmerged `phase-f/f1-3-eval-cases` branch; add `run_injection.py` to this matrix after F1.3 merges (tracked in `docs/tasks.md`).
 
 ---
 
@@ -217,20 +242,19 @@ Quota groups, from the Antigravity CLI "Models & Quota" screen (2026-11-21). Wit
 | --- | --- | --- |
 | Gemini | Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 3.8 Flash, Orchestrator modes | Weekly + 5-hour, shared |
 | Claude/GPT | Claude Opus 5.5, Claude Sonnet 5.5, GPT models | Weekly + 5-hour, smaller token budget than Gemini |
-| Gemini 4 Argon | Argon only | Weekly only, separate from the Gemini group |
+| Gemini 4 Carbon | Gemini 4 Carbon only | Weekly only, separate from the Gemini group |
 
 | Bot | Model | Thinking | Group |
 | --- | --- | --- | --- |
 | Vikir | Gemini 4 Neon | High | Gemini |
 | Kayden | Gemini 4 Hydrogen | Medium for routine tasks, High for hard ones | Gemini |
-| Selene | Claude Sonnet 5.5 (default) | Medium | Claude/GPT |
-| Selene, Tier 2 reviews only | Claude Opus 5.5 | Medium | Claude/GPT |
-| Selene, fallback | Gemini 4 Argon | Medium | Argon |
+| Selene (default & fallback) | Gemini 4 Carbon | Medium | Carbon |
+| Selene, Tier 2 reviews only | Claude Opus 5.5 (max 1 review per merge candidate) | Medium | Claude/GPT |
 
 Rules:
 1. Set each bot's model and thinking level explicitly. Higher levels and longer tasks burn quota faster.
 2. Keep the "AI Credit Overages" setting on "Never" so unattended bots cannot spend paid credits.
 3. Kayden: if the Gemini 5-hour bucket has under 20% remaining, wait for the reset. Do not borrow Selene's group.
-4. Selene: use Opus 5.5 only for Tier 2 changes, once per merge candidate. If the Claude/GPT 5-hour bucket falls under 30% remaining, switch to Argon until it recovers.
+4. Selene: use **Gemini 4 Carbon** as default and fallback. **Claude Opus 5.5** is reserved strictly for **one Tier 2 review per merge candidate** due to limited Claude weekly quota; if the Claude/GPT 5-hour bucket falls under 30% remaining (or Opus 5.5 is already spent), switch to **Gemini 4 Carbon** until it recovers.
 5. Any quota error: stop and report. No retry loops, no switching to paid credits.
-6. Include the `Quota used` line in every report: the Gemini, Claude/GPT, and Argon bucket percentages before and after the task. After about 10 tasks, average them per role and budget from those numbers.
+6. Include the `Quota used` line in every report. Because Antigravity CLI bucket percentages are tracked directly by the human and not exposed to bot shell tools, bots report their model, turn count, Claude Opus 5.5 usage, and live Gemini API call count (`0` when no live calls were made).
