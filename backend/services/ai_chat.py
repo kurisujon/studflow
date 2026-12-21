@@ -3,11 +3,13 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
@@ -31,18 +33,23 @@ from schemas.ai_chat import (
     InteractionMode,
     MessageResponse,
     RetrievalMode,
+    TutorAction,
+    TutorAssessment,
     TutorMetadataResponse,
+    TutorStage,
 )
 from services.ai_service import (
     AIServiceError,
     answer_conversation_question,
     evaluate_citations,
     generate_query_embedding,
+    generate_tutor_turn,
 )
 from services.domain_validation import (
     apply_semantic_validation,
     question_requires_document_evidence,
     validate_conversation_answer,
+    validate_tutor_answer,
 )
 from services.documents import get_document_index_readiness, search_owned_similar_chunks
 from services.retrieval_quality import evaluate_retrieval_quality
@@ -54,6 +61,11 @@ logger = logging.getLogger(__name__)
 INSUFFICIENT_EVIDENCE_ANSWER = (
     "I don't have enough evidence in this document to answer that question."
 )
+TUTOR_INSUFFICIENT_EVIDENCE_ANSWER = (
+    "I don't have enough evidence in this document to guide you on that right now. "
+    "Try switching to Explain mode or asking about another part of the document."
+)
+MAX_HINTS = 3
 MIXED_SOURCE_UNVERIFIED_NOTICE = (
     "I couldn't verify the source-specific part from the retrieved document evidence."
 )
@@ -96,7 +108,15 @@ class WebGroundingDisabledError(UnsupportedRetrievalModeError):
 
 
 class TutorModeDisabledError(Exception):
-    """Temporary fail-closed error in PR-F3.1a before PR-F3.1b wires Tutor mode."""
+    """Raised when Tutor mode is requested while TUTOR_MODE_ENABLED is false."""
+
+
+class TutorRetrievalModeConflictError(Exception):
+    """Raised when Tutor mode is combined with a non-document retrieval mode."""
+
+
+class TutorActionNotAllowedError(Exception):
+    """Raised when tutor_action violates the server-computed ladder state."""
 
 
 class WebGroundingRateLimitedError(Exception):
@@ -501,10 +521,9 @@ def list_messages(
             selected_text=message.selected_text,
             retrieval_mode=message.retrieval_mode,
             interaction_mode=message.interaction_mode,
-            tutor_metadata=(
-                TutorMetadataResponse.model_validate(message.tutor_metadata)
-                if message.tutor_metadata is not None
-                else None
+            tutor_metadata=_parse_tutor_metadata(
+                message.tutor_metadata,
+                message_id=message.id,
             ),
             suggested_followups=list(message.suggested_followups or []),
             status=ChatAnswerStatus(message.status),
@@ -573,8 +592,141 @@ from schemas.domain import (
     ConversationAnswerMode,
     ConversationGenerationPath,
     ConversationRequestScope,
+    DomainConversationAnswer,
+    DomainTutorAnswer,
     SemanticallyValidatedClaim,
+    TutorMetadata,
 )
+
+
+def _parse_tutor_metadata(
+    raw_metadata: Any,
+    *,
+    message_id: uuid.UUID | None = None,
+) -> TutorMetadataResponse | None:
+    if raw_metadata is None:
+        return None
+    try:
+        return TutorMetadataResponse.model_validate(raw_metadata)
+    except (ValidationError, ValueError, TypeError) as exc:
+        logger.warning(
+            "Ignoring malformed tutor_metadata: message_id=%s error_type=%s",
+            message_id,
+            type(exc).__name__,
+        )
+        return None
+
+
+def _latest_tutor_metadata(
+    current_messages: Sequence[AIMessage],
+) -> TutorMetadataResponse | None:
+    """Return latest tutor_metadata strictly from current_messages."""
+    for message in current_messages:
+        if (
+            message.role == "assistant"
+            and message.interaction_mode == "tutor"
+            and message.tutor_metadata is not None
+        ):
+            return _parse_tutor_metadata(
+                message.tutor_metadata,
+                message_id=message.id,
+            )
+    return None
+
+
+def _latest_tutor_prompt(current_messages: Sequence[AIMessage]) -> str | None:
+    for message in current_messages:
+        if message.role == "assistant" and message.interaction_mode == "tutor":
+            cleaned = message.content.strip()
+            return cleaned[:1_000] if cleaned else None
+    return None
+
+
+def _is_tutor_resolved(metadata: TutorMetadata) -> bool:
+    return metadata.stage == "reveal" or (
+        metadata.stage == "check" and metadata.assessment == "correct"
+    )
+
+
+def _resolve_tutor_transition(
+    prev_metadata: TutorMetadata | None,
+    tutor_action: TutorAction,
+) -> tuple[TutorStage, int]:
+    """Server-owned deterministic state machine for Socratic Tutor mode."""
+    if prev_metadata is None:
+        if tutor_action == "auto":
+            return "probe", 0
+        raise TutorActionNotAllowedError(
+            f"Tutor action '{tutor_action}' requires an active tutor question."
+        )
+
+    if _is_tutor_resolved(prev_metadata):
+        if tutor_action in {"auto", "new_question"}:
+            return "probe", 0
+        raise TutorActionNotAllowedError(
+            f"Tutor action '{tutor_action}' is not allowed after the current topic is resolved."
+        )
+
+    if tutor_action == "auto":
+        return "check", prev_metadata.hint_level
+    if tutor_action == "hint":
+        if not prev_metadata.allow_hint or prev_metadata.hint_level >= MAX_HINTS:
+            raise TutorActionNotAllowedError("No additional hints are available.")
+        return "hint", prev_metadata.hint_level + 1
+    if tutor_action == "reveal":
+        if not prev_metadata.allow_reveal:
+            raise TutorActionNotAllowedError("Reveal is not allowed in the current state.")
+        return "reveal", prev_metadata.hint_level
+    if tutor_action == "new_question":
+        if not prev_metadata.allow_new_question:
+            raise TutorActionNotAllowedError("Starting a new question is not allowed in the current state.")
+        return "probe", 0
+
+    raise TutorActionNotAllowedError(f"Unsupported tutor action '{tutor_action}'.")
+
+
+def _build_tutor_metadata(
+    *,
+    stage: TutorStage,
+    hint_level: int,
+    assessment: TutorAssessment | None,
+    target_concept: str,
+) -> TutorMetadataResponse:
+    resolved = stage == "reveal" or (stage == "check" and assessment == "correct")
+    return TutorMetadataResponse(
+        stage=stage,
+        hint_level=hint_level,
+        max_hints=MAX_HINTS,
+        assessment=assessment,
+        target_concept=target_concept,
+        allow_hint=False if resolved else hint_level < MAX_HINTS,
+        allow_reveal=False if resolved else True,
+        allow_new_question=True,
+    )
+
+
+def _tutor_retrieval_query(
+    *,
+    question: str,
+    selected_text: str | None = None,
+    active_target_concept: str | None = None,
+    prior_tutor_prompt: str | None = None,
+    prior_selected_text: str | None = None,
+) -> str:
+    parts = [question.strip()]
+    if active_target_concept and active_target_concept.strip():
+        parts.append(f"Target concept:\n{active_target_concept.strip()}")
+    if prior_tutor_prompt and prior_tutor_prompt.strip():
+        parts.append(f"Prior tutor prompt:\n{prior_tutor_prompt.strip()[:1_000]}")
+    if selected_text and selected_text.strip():
+        parts.append(f"Selected context:\n{selected_text.strip()}")
+    elif (
+        prior_selected_text
+        and prior_selected_text.strip()
+        and _REFERENTIAL_FOLLOWUP.search(question.strip())
+    ):
+        parts.append(f"Prior selected context:\n{prior_selected_text.strip()}")
+    return "\n\n".join(parts)
 
 
 _EXPLICIT_DOCUMENT_ONLY_PATTERNS = (
@@ -933,6 +1085,90 @@ def _generate_validated_path(
     return filter_unsupported_claims(generated)
 
 
+def _render_tutor_answer(
+    validated_tutor: DomainTutorAnswer,
+    claims: list[SemanticallyValidatedClaim],
+) -> tuple[str, set[str]]:
+    """Deterministically render validated tutor claims plus Socratic prompt/offer."""
+    rendered_claims, cited_eids = _render_grounded_answer(claims)
+    if not rendered_claims.strip():
+        return "", set()
+
+    sections = [rendered_claims]
+    unresolved = validated_tutor.stage != "reveal" and not (
+        validated_tutor.stage == "check" and validated_tutor.assessment == "correct"
+    )
+    if validated_tutor.guiding_question:
+        sections.append(validated_tutor.guiding_question)
+    if unresolved and validated_tutor.hint_level >= MAX_HINTS:
+        if (
+            not validated_tutor.guiding_question
+            or "reveal" not in validated_tutor.guiding_question.lower()
+        ):
+            sections.append(
+                "You've reached hint 3 of 3. Give it another try, or choose Show answer to reveal the full answer."
+            )
+    return "\n\n".join(sections), cited_eids
+
+
+def _generate_validated_tutor_path(
+    *,
+    source_registry: dict[str, RetrievedChatChunk],
+    question: str,
+    current_history: list[tuple[str, str]],
+    stage: TutorStage,
+    hint_level: int,
+    active_target_concept: str | None,
+    selected_text: str | None,
+):
+    path_sources = [(eid, chunk.content) for eid, chunk in source_registry.items()]
+    raw_generated = generate_tutor_turn(
+        sources=path_sources,
+        user_input=question,
+        conversation_history=current_history,
+        stage=stage,
+        hint_level=hint_level,
+        active_target_concept=active_target_concept,
+        selected_text=selected_text,
+    )
+    try:
+        validated = validate_tutor_answer(
+            raw_generated,
+            set(source_registry),
+            stage=stage,
+            hint_level=hint_level,
+            active_target_concept=active_target_concept,
+        )
+    except ValueError as exc:
+        raise AIServiceError(str(exc)) from exc
+
+    bridge_answer = DomainConversationAnswer(
+        claims=validated.claims,
+        evidence_sufficient=validated.evidence_sufficient,
+        suggested_followups=[],
+        answer_mode=(
+            ConversationAnswerMode.DOCUMENT
+            if validated.evidence_sufficient
+            else ConversationAnswerMode.INSUFFICIENT
+        ),
+        generation_path=ConversationGenerationPath.TUTOR,
+    )
+    if validated.evidence_sufficient and validated.claims:
+        evaluations = evaluate_citations([
+            (claim.claim_text, eid, source_registry[eid].content)
+            for claim in validated.claims
+            for eid in claim.cited_evidence_ids
+        ])
+        semantically_validated = apply_semantic_validation(bridge_answer, evaluations)
+    else:
+        semantically_validated = apply_semantic_validation(bridge_answer, [])
+
+    from services.domain_validation import filter_unsupported_claims
+
+    filtered_answer, b6_status = filter_unsupported_claims(semantically_validated)
+    return validated, filtered_answer, b6_status
+
+
 def _generate_validated_web_path(
     *,
     web_registry: dict[str, WebSource],
@@ -1135,20 +1371,16 @@ def _persist_conversation_turn(
     effective_followups: list[str],
     message_status: ChatAnswerStatus,
     interaction_mode: InteractionMode = "explain",
-    tutor_metadata: TutorMetadataResponse | dict[str, Any] | None = None,
+    tutor_metadata: TutorMetadata | TutorMetadataResponse | dict[str, Any] | None = None,
     search_attribution_html: str | None = None,
     enforce_web_daily_limit: bool = False,
 ) -> ChatAnswer:
     serialized_tutor_metadata = (
         tutor_metadata.model_dump(mode="json")
-        if isinstance(tutor_metadata, TutorMetadataResponse)
+        if isinstance(tutor_metadata, TutorMetadata)
         else tutor_metadata
     )
-    parsed_tutor_metadata = (
-        TutorMetadataResponse.model_validate(serialized_tutor_metadata)
-        if serialized_tutor_metadata is not None
-        else None
-    )
+    parsed_tutor_metadata = _parse_tutor_metadata(serialized_tutor_metadata)
 
     with _open_session(clerk_user_id) as session:
         # Match document-deletion lock order: document first, then conversation.
@@ -1267,15 +1499,20 @@ def send_conversation_message(
     selected_text: str | None = None,
     retrieval_mode: RetrievalMode = "document",
     interaction_mode: InteractionMode = "explain",
+    tutor_action: TutorAction = "auto",
 ) -> ChatAnswer:
-    # Temporary fail-closed guard for PR-F3.1a; PR-F3.1b replaces this with
-    # tutor_mode_enabled, retrieval_mode == "document", and server-computed allow_* gates.
-    if interaction_mode == "tutor":
+    if interaction_mode == "tutor" and not settings.tutor_mode_enabled:
         raise TutorModeDisabledError
+    if interaction_mode == "tutor" and retrieval_mode != "document":
+        raise TutorRetrievalModeConflictError
+    if interaction_mode == "explain" and tutor_action != "auto":
+        raise TutorActionNotAllowedError
     if retrieval_mode != "document" and not settings.web_grounding_enabled:
         raise WebGroundingDisabledError
 
-    is_conversational = _is_conversational_turn(question)
+    is_conversational = (
+        interaction_mode != "tutor" and _is_conversational_turn(question)
+    )
 
     with _open_session(clerk_user_id) as session:
         conversation = get_owned_conversation(
@@ -1331,6 +1568,21 @@ def send_conversation_message(
         document_title = document.filename
         index_generation = document.active_index_generation
 
+        prev_tutor_metadata: TutorMetadataResponse | None = None
+        tutor_stage: TutorStage = "probe"
+        tutor_hint_level = 0
+        active_target_concept: str | None = None
+        prior_tutor_prompt: str | None = None
+        if interaction_mode == "tutor":
+            prev_tutor_metadata = _latest_tutor_metadata(current_messages)
+            tutor_stage, tutor_hint_level = _resolve_tutor_transition(
+                prev_tutor_metadata,
+                tutor_action,
+            )
+            if prev_tutor_metadata is not None and tutor_stage != "probe":
+                active_target_concept = prev_tutor_metadata.target_concept
+                prior_tutor_prompt = _latest_tutor_prompt(current_messages)
+
         if (
             retrieval_mode != "document"
             and not is_conversational
@@ -1380,8 +1632,77 @@ def send_conversation_message(
     source_registry: dict[str, RetrievedChatChunk] = {}
     web_registry: dict[str, WebSource] = {}
     search_attribution_html: str | None = None
+    persisted_tutor_metadata: TutorMetadataResponse | None = None
 
-    if retrieval_mode == "web":
+    if interaction_mode == "tutor":
+        tutor_query = _tutor_retrieval_query(
+            question=question,
+            selected_text=selected_text,
+            active_target_concept=active_target_concept,
+            prior_tutor_prompt=prior_tutor_prompt,
+            prior_selected_text=prior_selected_text,
+        )
+        retrieved_chunks, retrieval_passed = _retrieve_document_chunks_for_turn(
+            clerk_user_id=clerk_user_id,
+            conversation_id=conversation_id,
+            document_id=document_id,
+            index_generation=index_generation,
+            retrieval_query=tutor_query,
+        )
+        if not retrieval_passed:
+            answer_markdown = TUTOR_INSUFFICIENT_EVIDENCE_ANSWER
+            cited_eids: set[str] = set()
+            effective_followups: list[str] = []
+            message_status = ChatAnswerStatus.INSUFFICIENT_EVIDENCE
+            persisted_tutor_metadata = prev_tutor_metadata
+        else:
+            source_registry = {
+                f"e_{index:02d}": chunk
+                for index, chunk in enumerate(retrieved_chunks, start=1)
+            }
+            validated_tutor, filtered_tutor_answer, tutor_b6_status = (
+                _generate_validated_tutor_path(
+                    source_registry=source_registry,
+                    question=question,
+                    current_history=current_history,
+                    stage=tutor_stage,
+                    hint_level=tutor_hint_level,
+                    active_target_concept=active_target_concept,
+                    selected_text=selected_text,
+                )
+            )
+            if tutor_b6_status == ChatAnswerStatus.INSUFFICIENT_EVIDENCE:
+                answer_markdown = TUTOR_INSUFFICIENT_EVIDENCE_ANSWER
+                cited_eids = set()
+                effective_followups = []
+                message_status = ChatAnswerStatus.INSUFFICIENT_EVIDENCE
+                persisted_tutor_metadata = prev_tutor_metadata
+            else:
+                answer_markdown, cited_eids = _render_tutor_answer(
+                    validated_tutor,
+                    filtered_tutor_answer.claims,
+                )
+                if not answer_markdown.strip():
+                    answer_markdown = TUTOR_INSUFFICIENT_EVIDENCE_ANSWER
+                    cited_eids = set()
+                    effective_followups = []
+                    message_status = ChatAnswerStatus.INSUFFICIENT_EVIDENCE
+                    persisted_tutor_metadata = prev_tutor_metadata
+                else:
+                    effective_followups = (
+                        validated_tutor.suggested_followups
+                        if tutor_b6_status == ChatAnswerStatus.ANSWERED
+                        else []
+                    )
+                    message_status = tutor_b6_status
+                    persisted_tutor_metadata = _build_tutor_metadata(
+                        stage=validated_tutor.stage,
+                        hint_level=validated_tutor.hint_level,
+                        assessment=validated_tutor.assessment,
+                        target_concept=validated_tutor.target_concept,
+                    )
+
+    elif retrieval_mode == "web":
         if document_only:
             answer_markdown = INSUFFICIENT_EVIDENCE_ANSWER
             cited_eids: set[str] = set()
@@ -1689,6 +2010,7 @@ def send_conversation_message(
         effective_followups=effective_followups,
         message_status=message_status,
         interaction_mode=interaction_mode,
+        tutor_metadata=persisted_tutor_metadata,
         search_attribution_html=search_attribution_html if any(c.source_type == "web" for c in citation_payloads) else None,
         enforce_web_daily_limit=(retrieval_mode != "document" and not document_only),
     )
