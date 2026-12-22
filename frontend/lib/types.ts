@@ -35,6 +35,47 @@ export type DocumentProcessingStatus =
   | "COMPLETED"
   | "FAILED";
 
+export type SchedulerAlgorithm = "sm2" | "fsrs";
+export type FSRSState = "new" | "learning" | "review" | "relearning";
+export type FlashcardRating = "again" | "hard" | "good" | "easy";
+
+export type ScheduledIntervalPreview = {
+  scheduled_days: number;
+  next_review_date: string;
+  state_after: FSRSState;
+};
+
+export type FlashcardSchedulePreview = {
+  flashcard_id: string;
+  scheduler_used: SchedulerAlgorithm;
+  intervals: Record<FlashcardRating, ScheduledIntervalPreview>;
+};
+
+export type FlashcardReviewItem = {
+  id: string;
+  flashcard_id: string;
+  rating: FlashcardRating;
+  scheduler_used: SchedulerAlgorithm;
+  reviewed_at: string;
+  elapsed_days: number;
+  scheduled_days: number;
+  review_duration_ms: number | null;
+  state_before: FSRSState;
+  state_after: FSRSState;
+  stability_after: number | null;
+  difficulty_after: number | null;
+  shadow_scheduled_days: number | null;
+  shadow_stability: number | null;
+  shadow_difficulty: number | null;
+  shadow_state: FSRSState | null;
+};
+
+export type FlashcardReviewList = {
+  flashcard_id: string;
+  reviews: FlashcardReviewItem[];
+  next_before_reviewed_at: string | null;
+};
+
 export type StudyFlashcard = {
   id: string;
   front: string;
@@ -44,6 +85,11 @@ export type StudyFlashcard = {
   interval: number;
   repetition: number;
   easiness_factor: number;
+  scheduler_used?: SchedulerAlgorithm;
+  fsrs_state?: FSRSState;
+  fsrs_stability?: number | null;
+  fsrs_difficulty?: number | null;
+  fsrs_lapses?: number;
 };
 
 export type StudyQuizQuestion = {
@@ -107,6 +153,9 @@ export type UserPreferences = {
   theme: string;
   daily_review_goal: number;
   sm2_aggressiveness: number;
+  scheduler_algorithm?: SchedulerAlgorithm;
+  desired_retention?: number;
+  fsrs_available?: boolean;
 };
 
 export type UserRole = "admin" | "user";

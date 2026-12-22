@@ -63,13 +63,17 @@ export function fetchStudyDocument(id: string): Promise<StudyDocument> {
   return fetchJSON<StudyDocument>(`/api/documents/${id}/study`);
 }
 
-export function fetchDueFlashcards(): Promise<StudyFlashcard[]> {
-  return fetchJSON<StudyFlashcard[]>("/api/study/flashcards/due");
+export function fetchDueFlashcards(
+  options?: { applyDailyGoal?: boolean },
+): Promise<StudyFlashcard[]> {
+  const suffix = options?.applyDailyGoal === true ? "?apply_daily_goal=true" : "";
+  return fetchJSON<StudyFlashcard[]>(`/api/study/flashcards/due${suffix}`);
 }
 
 export async function reviewFlashcard(
   id: string,
   rating: "again" | "hard" | "good" | "easy",
+  reviewDurationMs?: number,
 ): Promise<StudyFlashcard> {
   const { getToken } = await auth();
   const token = await getToken();
@@ -81,11 +85,22 @@ export async function reviewFlashcard(
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${API_BASE_URL}/api/study/flashcards/${id}/review`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ rating }),
-  });
+  const payload: {
+    rating: "again" | "hard" | "good" | "easy";
+    review_duration_ms?: number;
+  } = { rating };
+  if (typeof reviewDurationMs === "number" && Number.isFinite(reviewDurationMs)) {
+    payload.review_duration_ms = Math.min(3_600_000, Math.max(0, Math.round(reviewDurationMs)));
+  }
+
+  const response = await fetch(
+    `${API_BASE_URL}/api/study/flashcards/${encodeURIComponent(id)}/review`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    },
+  );
 
   if (!response.ok) {
     const detail = await readAPIErrorDetail(response);
