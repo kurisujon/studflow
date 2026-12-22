@@ -7,10 +7,55 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronDown, ChevronUp, MessageSquarePlus, RefreshCw, Send, Square, Trash2 } from "lucide-react";
+
+function PanelSvgIcon({
+  size,
+  className,
+  children,
+}: {
+  size: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+function TutorSparklesIcon({ size }: { size: number }) {
+  return (
+    <PanelSvgIcon size={size}>
+      <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+    </PanelSvgIcon>
+  );
+}
+
+function SourcesLockIcon({ size, className }: { size: number; className?: string }) {
+  return (
+    <PanelSvgIcon size={size} className={className}>
+      <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </PanelSvgIcon>
+  );
+}
 
 import { invalidateAppCache } from "@/app/actions/cache";
 import { AIConversationMessage } from "@/components/study/AIConversationMessage";
@@ -32,7 +77,10 @@ import type {
   AIChatMessage,
   AICitationPassage,
   AIConversation,
+  AIInteractionMode,
   AIRetrievalMode,
+  AITutorAction,
+  AITutorMetadata,
 } from "@/types/ai-chat";
 
 const QUICK_ACTIONS = [
@@ -41,10 +89,18 @@ const QUICK_ACTIONS = [
   { label: "Give an example", question: "Give me a clear practical example of this concept." },
 ] as const;
 
+const TUTOR_QUICK_ACTIONS = [
+  { label: "Quiz me on this", question: "Quiz me on the main idea from this document." },
+  { label: "Walk me through a concept", question: "Walk me through a key concept from this document." },
+  { label: "Test my understanding", question: "Test my understanding of this material." },
+] as const;
+
 const CONVERSATION_CHANGED_MESSAGE = "The conversation changed while the answer was generated. Please retry.";
 const INDEX_PREPARING_MESSAGE = "The document search index is being prepared. Please retry shortly.";
 const WEB_UNAVAILABLE_MESSAGE = "Web and hybrid retrieval are not available yet.";
 const WEB_RATE_LIMITED_FALLBACK_MESSAGE = "Daily verified web search limit reached. Switch Sources to Document to continue studying, or try Web again tomorrow.";
+const TUTOR_UNAVAILABLE_MESSAGE = "Tutor mode is not available yet.";
+const TUTOR_DOCUMENT_ONLY_MESSAGE = "Tutor mode supports document retrieval only.";
 
 function contextText(context: StudyAIContext): string | undefined {
   const selected = context.selectedText.trim();
@@ -123,6 +179,7 @@ export function AIStudyAssistantPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [retryQuestion, setRetryQuestion] = useState<string | null>(null);
+  const [retryAction, setRetryAction] = useState<AITutorAction>("auto");
   const [reconciliationRequired, setReconciliationRequired] = useState(false);
   const [showJump, setShowJump] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
@@ -130,6 +187,8 @@ export function AIStudyAssistantPanel({
   const [savedFlashcardIds, setSavedFlashcardIds] = useState<Set<string>>(new Set());
   const [webGroundingEnabled, setWebGroundingEnabled] = useState(false);
   const [webGroundingDailyLimit, setWebGroundingDailyLimit] = useState(0);
+  const [tutorModeEnabled, setTutorModeEnabled] = useState(false);
+  const [interactionMode, setInteractionMode] = useState<AIInteractionMode>("explain");
   const [retrievalMode, setRetrievalMode] = useState<AIRetrievalMode>("document");
   const [searchAttributionByMessageId, setSearchAttributionByMessageId] = useState<Record<string, string>>({});
   const [threadMenuOpen, setThreadMenuOpen] = useState(false);
@@ -233,15 +292,23 @@ export function AIStudyAssistantPanel({
       const [capabilities, initialItems] = await Promise.all([
         getAICapabilities(token, controller.signal).catch((capError: unknown) => {
           if (capError instanceof Error && capError.name === "AbortError") throw capError;
-          return { web_grounding_enabled: false, web_grounding_daily_limit: 0 };
+          return {
+            web_grounding_enabled: false,
+            web_grounding_daily_limit: 0,
+            tutor_mode_enabled: false,
+          };
         }),
         listAIConversations(documentId, token, controller.signal),
       ]);
       if (requestIdRef.current !== requestId) return;
       setWebGroundingEnabled(capabilities.web_grounding_enabled);
       setWebGroundingDailyLimit(capabilities.web_grounding_daily_limit);
+      setTutorModeEnabled(capabilities.tutor_mode_enabled);
       if (!capabilities.web_grounding_enabled) {
         setRetrievalMode("document");
+      }
+      if (!capabilities.tutor_mode_enabled) {
+        setInteractionMode("explain");
       }
       let items = initialItems;
       if (requestIdRef.current !== requestId) return;
@@ -383,6 +450,7 @@ export function AIStudyAssistantPanel({
       setNotice(null);
       setError(null);
       setRetryQuestion(null);
+      setRetryAction("auto");
       setPendingContext({ source: "general", selectedText: "" });
       setContextExpanded(false);
 
@@ -452,13 +520,50 @@ export function AIStudyAssistantPanel({
     }
   }
 
-  const effectiveRetrievalMode: AIRetrievalMode = webGroundingEnabled ? retrievalMode : "document";
+  const effectiveInteractionMode: AIInteractionMode = tutorModeEnabled ? interactionMode : "explain";
+  const isTutorMode = effectiveInteractionMode === "tutor";
+  const effectiveRetrievalMode: AIRetrievalMode = isTutorMode
+    ? "document"
+    : webGroundingEnabled
+      ? retrievalMode
+      : "document";
 
-  async function submit(question: string) {
+  const activeTutorMetadata: AITutorMetadata | null = (() => {
+    for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+      const candidate = messages[idx];
+      if (candidate.id.startsWith("pending-")) continue;
+      if (
+        candidate.role === "assistant" &&
+        candidate.interaction_mode === "tutor" &&
+        candidate.tutor_metadata !== null
+      ) {
+        return candidate.tutor_metadata;
+      }
+    }
+    return null;
+  })();
+
+  function handleInteractionModeChange(nextMode: AIInteractionMode) {
+    if (!tutorModeEnabled && nextMode === "tutor") return;
+    setInteractionMode(nextMode);
+    setSourceMenuOpen(false);
+    setError(null);
+    setNotice(null);
+    setRetryQuestion(null);
+    setRetryAction("auto");
+    if (nextMode === "tutor") {
+      setRetrievalMode("document");
+    }
+  }
+
+  async function submit(question: string, options?: { tutorAction?: AITutorAction }) {
     const normalized = question.trim();
     if (!normalized || !conversationId || sending || deleting || reconciliationRequired) return;
     setConfirmingDelete(false);
     const selected = contextText(pendingContext);
+    const activeInteractionMode = effectiveInteractionMode;
+    const requestedTutorAction: AITutorAction =
+      activeInteractionMode === "tutor" ? (options?.tutorAction ?? "auto") : "auto";
     const activeMode = effectiveRetrievalMode;
     const optimisticId = `pending-${Date.now()}`;
     const optimistic: AIChatMessage = {
@@ -469,6 +574,8 @@ export function AIStudyAssistantPanel({
       content: normalized,
       selected_text: selected ?? null,
       retrieval_mode: activeMode,
+      interaction_mode: activeInteractionMode,
+      tutor_metadata: null,
       suggested_followups: [],
       citations: [],
       status: "ANSWERED",
@@ -480,6 +587,7 @@ export function AIStudyAssistantPanel({
     setError(null);
     setNotice(null);
     setRetryQuestion(null);
+    setRetryAction("auto");
     requestAnimationFrame(() => scrollToLatest());
     const controller = new AbortController();
     sendAbortRef.current = controller;
@@ -493,6 +601,8 @@ export function AIStudyAssistantPanel({
           question: normalized,
           ...(selected ? { selected_text: selected } : {}),
           retrieval_mode: activeMode,
+          interaction_mode: activeInteractionMode,
+          ...(activeInteractionMode === "tutor" ? { tutor_action: requestedTutorAction } : {}),
         },
         token,
         controller.signal,
@@ -513,6 +623,7 @@ export function AIStudyAssistantPanel({
       setMessages((current) => current.filter((item) => item.id !== optimisticId));
       setDraft(normalized);
       setRetryQuestion(normalized);
+      setRetryAction(requestedTutorAction);
       if (sendError instanceof Error && sendError.name === "AbortError") {
         setReconciliationRequired(true);
         setNotice("Stopped waiting. This response may still finish on the server. Reload before sending again.");
@@ -521,6 +632,23 @@ export function AIStudyAssistantPanel({
         && sendError.status === 429
       ) {
         setNotice(sendError.message || WEB_RATE_LIMITED_FALLBACK_MESSAGE);
+      } else if (
+        sendError instanceof AIChatAPIError
+        && sendError.status === 409
+        && sendError.message === TUTOR_UNAVAILABLE_MESSAGE
+      ) {
+        setTutorModeEnabled(false);
+        setInteractionMode("explain");
+        setRetryQuestion(null);
+        setRetryAction("auto");
+        setNotice("Tutor mode is not enabled right now. Switched back to Explain mode.");
+      } else if (
+        sendError instanceof AIChatAPIError
+        && sendError.status === 409
+        && sendError.message === TUTOR_DOCUMENT_ONLY_MESSAGE
+      ) {
+        setRetrievalMode("document");
+        setNotice("Tutor mode uses Document retrieval only. Retrying uses Document.");
       } else if (
         sendError instanceof AIChatAPIError
         && sendError.status === 409
@@ -551,6 +679,14 @@ export function AIStudyAssistantPanel({
         && sendError.message === INDEX_PREPARING_MESSAGE
       ) {
         setNotice(sendError.message);
+      } else if (
+        sendError instanceof AIChatAPIError
+        && sendError.status === 409
+        && activeInteractionMode === "tutor"
+      ) {
+        setRetryQuestion(null);
+        setRetryAction("auto");
+        setNotice(sendError.message || "That tutor action is no longer available. Reload to sync your session.");
       } else {
         setError(sendError instanceof Error ? sendError.message : "StudFlow AI could not answer right now.");
       }
@@ -722,33 +858,76 @@ export function AIStudyAssistantPanel({
           </AnimatePresence>
         </div>
 
+        {/* Explain / Tutor Segmented Toggle (only when tutor_mode_enabled) */}
+        {tutorModeEnabled ? (
+          <div
+            className="ai-chat-mode-toggle shrink-0"
+            role="group"
+            aria-label="Interaction mode"
+          >
+            <button
+              type="button"
+              className="ai-chat-mode-toggle-btn"
+              data-mode="explain"
+              data-active={!isTutorMode}
+              aria-pressed={!isTutorMode}
+              disabled={panelLoading || sending || creating || deleting}
+              onClick={() => handleInteractionModeChange("explain")}
+            >
+              Explain
+            </button>
+            <button
+              type="button"
+              className="ai-chat-mode-toggle-btn"
+              data-mode="tutor"
+              data-active={isTutorMode}
+              aria-pressed={isTutorMode}
+              disabled={panelLoading || sending || creating || deleting}
+              onClick={() => handleInteractionModeChange("tutor")}
+            >
+              <TutorSparklesIcon size={11} />
+              Tutor
+            </button>
+          </div>
+        ) : null}
+
         {/* Custom Sources Dropdown */}
         <div ref={sourceMenuRef} className="relative shrink-0">
           <button
             type="button"
             id={`ai-retrieval-mode-${documentId}`}
             onClick={() => {
+              if (isTutorMode) return;
               setSourceMenuOpen((prev) => !prev);
               setThreadMenuOpen(false);
             }}
-            disabled={panelLoading || sending || creating || deleting}
+            disabled={panelLoading || sending || creating || deleting || isTutorMode}
             aria-haspopup="listbox"
-            aria-expanded={sourceMenuOpen}
+            aria-expanded={isTutorMode ? false : sourceMenuOpen}
             aria-describedby={`ai-retrieval-mode-help-${documentId}`}
+            title={isTutorMode ? "Document only in Tutor mode" : undefined}
+            data-locked={isTutorMode ? "true" : "false"}
             className="flex items-center gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1.5 text-[11.5px] font-semibold text-foreground transition-all hover:bg-muted/70 hover:border-border disabled:opacity-50"
           >
+            {isTutorMode ? (
+              <SourcesLockIcon size={11} className="shrink-0 text-violet-600 dark:text-violet-300" />
+            ) : null}
             <span className="capitalize">{effectiveRetrievalMode}</span>
-            <ChevronDown
-              size={12}
-              className={`shrink-0 text-muted-foreground transition-transform duration-200 ${
-                sourceMenuOpen ? "rotate-180 text-foreground" : ""
-              }`}
-            />
+            {!isTutorMode ? (
+              <ChevronDown
+                size={12}
+                className={`shrink-0 text-muted-foreground transition-transform duration-200 ${
+                  sourceMenuOpen ? "rotate-180 text-foreground" : ""
+                }`}
+              />
+            ) : null}
           </button>
           <span id={`ai-retrieval-mode-help-${documentId}`} className="sr-only">
-            {webGroundingEnabled
-              ? `Selected source mode: ${effectiveRetrievalMode}. Web and hybrid searches are limited to ${webGroundingDailyLimit} per day and never send your document text.`
-              : "Document is selected. Web and hybrid sources are disabled until verified web grounding is available."}
+            {isTutorMode
+              ? "Document only in Tutor mode. Switch to Explain mode to choose Web or Hybrid sources."
+              : webGroundingEnabled
+                ? `Selected source mode: ${effectiveRetrievalMode}. Web and hybrid searches are limited to ${webGroundingDailyLimit} per day and never send your document text.`
+                : "Document is selected. Web and hybrid sources are disabled until verified web grounding is available."}
           </span>
 
           <AnimatePresence>
@@ -853,6 +1032,13 @@ export function AIStudyAssistantPanel({
         </div>
       </header>
 
+      {isTutorMode ? (
+        <p className="ai-chat-sources-locked-note" role="note">
+          <SourcesLockIcon size={11} />
+          <span>Document only in Tutor mode</span>
+        </p>
+      ) : null}
+
       {confirmingDelete && conversationId ? (
         <section className="ai-chat-delete-banner" role="region" aria-label="Confirm conversation deletion">
           <p>
@@ -917,9 +1103,15 @@ export function AIStudyAssistantPanel({
         {panelLoading ? <div className="ai-chat-empty" role="status">Loading your conversation…</div> : null}
         {!panelLoading && messages.length === 0 ? (
           <div className="ai-chat-empty">
-            <span className="ai-chat-empty-icon" aria-hidden="true">✦</span>
-            <h4>Learn with your document</h4>
-            <p>Ask about the material or request a general explanation, formula, or worked example. Document claims include verified citations.</p>
+            <span className="ai-chat-empty-icon" aria-hidden="true">
+              {isTutorMode ? <TutorSparklesIcon size={18} /> : "✦"}
+            </span>
+            <h4>{isTutorMode ? "Practice with Socratic Tutor" : "Learn with your document"}</h4>
+            <p>
+              {isTutorMode
+                ? "Test your understanding step-by-step. StudFlow guides you with hints grounded in verified citations without giving the answer away."
+                : "Ask about the material or request a general explanation, formula, or worked example. Document claims include verified citations."}
+            </p>
           </div>
         ) : null}
         {messages.map((message, index) => {
@@ -941,7 +1133,14 @@ export function AIStudyAssistantPanel({
             />
           );
         })}
-        {sending ? <div className="ai-chat-thinking" role="status"><span aria-hidden="true" /> StudFlow is preparing an evidence-aware explanation…</div> : null}
+        {sending ? (
+          <div className="ai-chat-thinking" role="status">
+            <span aria-hidden="true" />
+            {isTutorMode
+              ? "StudFlow Tutor is reviewing your step…"
+              : "StudFlow is preparing an evidence-aware explanation…"}
+          </div>
+        ) : null}
       </div>
 
       {showJump ? <Button type="button" variant="outline" size="sm" className="ai-chat-jump" onClick={() => scrollToLatest()}>Jump to latest</Button> : null}
@@ -951,27 +1150,89 @@ export function AIStudyAssistantPanel({
             <span>{notice}</span>
             <div>
               <Button type="button" variant="ghost" size="sm" disabled={panelLoading || sending || creating || deleting || !conversationId} onClick={() => void reloadCurrent()}><RefreshCw size={14} /> Reload</Button>
-              {retryQuestion && !reconciliationRequired ? <Button type="button" variant="ghost" size="sm" disabled={panelLoading || sending || creating || deleting || !conversationId} onClick={() => void submit(retryQuestion)}>Retry</Button> : null}
+              {retryQuestion && !reconciliationRequired ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={panelLoading || sending || creating || deleting || !conversationId}
+                  onClick={() => void submit(retryQuestion, { tutorAction: retryAction })}
+                >
+                  Retry
+                </Button>
+              ) : null}
             </div>
           </div>
         ) : null}
         {visibleError ? <div className="ai-chat-error" role="alert">{visibleError}</div> : null}
+        {isTutorMode && activeTutorMetadata ? (
+          <div className="ai-chat-tutor-actions" role="group" aria-label="Tutor actions">
+            {activeTutorMetadata.allow_hint ? (
+              <button
+                type="button"
+                className="ai-chat-tutor-action-chip ai-chat-tutor-action-hint"
+                disabled={sending || deleting || reconciliationRequired || !conversationId}
+                onClick={() => void submit("I need a hint.", { tutorAction: "hint" })}
+              >
+                Need a hint ({activeTutorMetadata.hint_level}/{activeTutorMetadata.max_hints})
+              </button>
+            ) : null}
+            {activeTutorMetadata.allow_reveal ? (
+              <button
+                type="button"
+                className="ai-chat-tutor-action-chip ai-chat-tutor-action-reveal"
+                disabled={sending || deleting || reconciliationRequired || !conversationId}
+                onClick={() => void submit("Please reveal the answer.", { tutorAction: "reveal" })}
+              >
+                Show answer
+              </button>
+            ) : null}
+            {activeTutorMetadata.allow_new_question ? (
+              <button
+                type="button"
+                className="ai-chat-tutor-action-chip ai-chat-tutor-action-next"
+                disabled={sending || deleting || reconciliationRequired || !conversationId}
+                onClick={() => void submit("Ask me a new question from this document.", { tutorAction: "new_question" })}
+              >
+                Next question
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         <div className="ai-chat-quick-actions" aria-label="Quick prompts">
-          {QUICK_ACTIONS.map((action) => <button key={action.label} type="button" disabled={sending || deleting || reconciliationRequired || !conversationId} onClick={() => void submit(action.question)}>{action.label}</button>)}
+          {(isTutorMode ? TUTOR_QUICK_ACTIONS : QUICK_ACTIONS).map((action) => (
+            <button
+              key={action.label}
+              type="button"
+              disabled={sending || deleting || reconciliationRequired || !conversationId}
+              onClick={() => void submit(action.question)}
+            >
+              {action.label}
+            </button>
+          ))}
         </div>
-        <label htmlFor={`ai-chat-composer-${documentId}`} className="sr-only">Ask a study question or follow-up</label>
-        <div className="ai-chat-composer">
+        <label htmlFor={`ai-chat-composer-${documentId}`} className="sr-only">
+          {isTutorMode ? "Answer the tutor or ask a study question" : "Ask a study question or follow-up"}
+        </label>
+        <div className="ai-chat-composer" data-mode={effectiveInteractionMode}>
           <textarea
             ref={composerRef}
             id={`ai-chat-composer-${documentId}`}
             value={draft}
             maxLength={4000}
             rows={2}
-            placeholder="Ask a follow-up…"
+            placeholder={
+              isTutorMode
+                ? activeTutorMetadata
+                  ? "Type your answer or thinking…"
+                  : "Ask Tutor to quiz you on this document…"
+                : "Ask a follow-up…"
+            }
             disabled={!conversationId || panelLoading || deleting}
             onChange={(event) => {
               setDraft(event.target.value);
               setRetryQuestion(null);
+              setRetryAction("auto");
             }}
             onKeyDown={handleComposerKeyDown}
           />

@@ -7,7 +7,12 @@ import type {
   AIChatAnswerStatus,
   AICitationPassage,
   AIConversation,
+  AIInteractionMode,
   AIMessagePage,
+  AITutorAction,
+  AITutorAssessment,
+  AITutorMetadata,
+  AITutorStage,
 } from "@/types/ai-chat";
 
 export class AIChatAPIError extends Error {
@@ -112,6 +117,56 @@ function chatStatus(value: unknown): AIChatAnswerStatus {
   throw new Error(`Invalid AI chat status: ${value}`);
 }
 
+function interactionMode(value: unknown): AIInteractionMode {
+  if (value === undefined) return "explain";
+  if (value === "explain" || value === "tutor") return value;
+  throw new Error("Invalid AI interaction mode.");
+}
+
+function tutorStage(value: unknown): AITutorStage {
+  if (value === "probe" || value === "check" || value === "hint" || value === "reveal") {
+    return value;
+  }
+  throw new Error("Invalid AI tutor stage.");
+}
+
+function tutorAssessment(value: unknown): AITutorAssessment | null {
+  if (value === undefined || value === null) return null;
+  if (value === "correct" || value === "partial" || value === "incorrect") {
+    return value;
+  }
+  throw new Error("Invalid AI tutor assessment.");
+}
+
+function tutorMetadata(value: unknown): AITutorMetadata | null {
+  if (value === undefined || value === null) return null;
+  if (!isObject(value)) {
+    throw new Error("Invalid AI tutor metadata.");
+  }
+  const hintLevel = number(value.hint_level, "tutor hint_level");
+  const maxHints = number(value.max_hints, "tutor max_hints");
+  if (!Number.isInteger(hintLevel) || hintLevel < 0 || hintLevel > 3) {
+    throw new Error("Invalid AI tutor hint_level.");
+  }
+  if (!Number.isInteger(maxHints) || maxHints < 1 || maxHints > 3) {
+    throw new Error("Invalid AI tutor max_hints.");
+  }
+  const targetConcept = string(value.target_concept, "tutor target_concept").trim();
+  if (!targetConcept) {
+    throw new Error("Invalid AI tutor target_concept.");
+  }
+  return {
+    stage: tutorStage(value.stage),
+    hint_level: hintLevel,
+    max_hints: maxHints,
+    assessment: tutorAssessment(value.assessment),
+    target_concept: targetConcept,
+    allow_hint: boolean(value.allow_hint, "tutor allow_hint"),
+    allow_reveal: boolean(value.allow_reveal, "tutor allow_reveal"),
+    allow_new_question: boolean(value.allow_new_question, "tutor allow_new_question"),
+  };
+}
+
 function conversation(value: unknown): AIConversation {
   if (!isObject(value)) throw new Error("Invalid AI conversation response.");
   return {
@@ -168,6 +223,8 @@ function message(value: unknown): AIChatMessage {
     content: string(value.content, "message content"),
     selected_text: nullableString(value.selected_text, "selected text"),
     retrieval_mode: value.retrieval_mode,
+    interaction_mode: interactionMode(value.interaction_mode),
+    tutor_metadata: tutorMetadata(value.tutor_metadata),
     suggested_followups: value.suggested_followups.map((item) => string(item, "follow-up")),
     citations: value.citations.map(citation),
     status: chatStatus(value.status),
@@ -249,13 +306,15 @@ export async function getAICapabilities(
   if (
     !isObject(payload) ||
     typeof payload.web_grounding_enabled !== "boolean" ||
-    typeof payload.web_grounding_daily_limit !== "number"
+    typeof payload.web_grounding_daily_limit !== "number" ||
+    (payload.tutor_mode_enabled !== undefined && typeof payload.tutor_mode_enabled !== "boolean")
   ) {
     throw new Error("Invalid AI capabilities response.");
   }
   return {
     web_grounding_enabled: payload.web_grounding_enabled,
     web_grounding_daily_limit: payload.web_grounding_daily_limit,
+    tutor_mode_enabled: payload.tutor_mode_enabled ?? false,
   };
 }
 
@@ -265,14 +324,31 @@ export async function sendAIConversationMessage(
     question: string;
     selected_text?: string;
     retrieval_mode?: "document" | "web" | "hybrid";
+    interaction_mode?: AIInteractionMode;
+    tutor_action?: AITutorAction;
   },
   token: string | null,
   signal?: AbortSignal,
 ): Promise<AIChatAnswer> {
+  const requestBody: {
+    question: string;
+    selected_text?: string;
+    retrieval_mode?: "document" | "web" | "hybrid";
+    interaction_mode?: AIInteractionMode;
+    tutor_action?: AITutorAction;
+  } = {
+    question: payload.question,
+    ...(payload.selected_text ? { selected_text: payload.selected_text } : {}),
+    ...(payload.retrieval_mode ? { retrieval_mode: payload.retrieval_mode } : {}),
+    ...(payload.interaction_mode ? { interaction_mode: payload.interaction_mode } : {}),
+  };
+  if (payload.interaction_mode === "tutor" && payload.tutor_action) {
+    requestBody.tutor_action = payload.tutor_action;
+  }
   const response = await request(`/api/ai/conversations/${conversationId}/messages`, token, {
     method: "POST",
     signal,
-    body: JSON.stringify(payload),
+    body: JSON.stringify(requestBody),
   });
   const value: unknown = await response.json();
   if (!isObject(value) || !Array.isArray(value.citations) || !Array.isArray(value.suggested_followups)) {
@@ -284,6 +360,8 @@ export async function sendAIConversationMessage(
     answer_markdown: string(value.answer_markdown, "answer content"),
     citations: value.citations.map(citation),
     status: chatStatus(value.status),
+    interaction_mode: interactionMode(value.interaction_mode),
+    tutor_metadata: tutorMetadata(value.tutor_metadata),
     suggested_followups: value.suggested_followups.map((item) => string(item, "follow-up")),
     search_attribution_html:
       value.search_attribution_html === undefined
