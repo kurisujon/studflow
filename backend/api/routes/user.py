@@ -1,9 +1,11 @@
-import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal, cast
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 from sqlalchemy import text, func
+from core.config import settings
 from core.database import engine, get_session, commit_and_reassert_rls
 from core.auth import get_authenticated_user_id, get_current_user, CurrentUser
 from models.tables import UserPreferences, Document, Flashcard, QuizAttempt, QuizQuestion
@@ -44,11 +46,34 @@ class UserPreferencesResponse(BaseModel):
     theme: str
     daily_review_goal: int
     sm2_aggressiveness: float
+    scheduler_algorithm: Literal["sm2", "fsrs"] = "sm2"
+    desired_retention: float = 0.90
+    fsrs_available: bool = False
+
 
 class UpdatePreferencesRequest(BaseModel):
     theme: str | None = None
-    daily_review_goal: int | None = None
+    daily_review_goal: int | None = Field(default=None, ge=1, le=500)
     sm2_aggressiveness: float | None = None
+    scheduler_algorithm: Literal["sm2", "fsrs"] | None = None
+    desired_retention: float | None = Field(default=None, ge=0.70, le=0.97)
+
+
+def _to_user_preferences_response(prefs: UserPreferences) -> UserPreferencesResponse:
+    scheduler = (
+        cast(Literal["sm2", "fsrs"], prefs.scheduler_algorithm)
+        if prefs.scheduler_algorithm in {"sm2", "fsrs"}
+        else "sm2"
+    )
+    return UserPreferencesResponse(
+        id=prefs.id,
+        theme=prefs.theme,
+        daily_review_goal=prefs.daily_review_goal,
+        sm2_aggressiveness=prefs.sm2_aggressiveness,
+        scheduler_algorithm=scheduler,
+        desired_retention=prefs.desired_retention,
+        fsrs_available=settings.fsrs_enabled,
+    )
 
 class UserStatsResponse(BaseModel):
     total_documents: int
@@ -68,7 +93,10 @@ class UserQueueResponse(BaseModel):
     tasks: list[QueueItem]
 
 @router.get("/user/preferences", response_model=UserPreferencesResponse)
-def get_user_preferences(current_user: CurrentUser = Depends(get_current_user), session: Session = Depends(get_session)):
+def get_user_preferences(
+    current_user: CurrentUser = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> UserPreferencesResponse:
     statement = select(UserPreferences).where(UserPreferences.clerk_user_id == current_user.clerk_user_id)
     prefs = session.exec(statement).first()
     if not prefs:
@@ -76,13 +104,21 @@ def get_user_preferences(current_user: CurrentUser = Depends(get_current_user), 
         session.add(prefs)
         commit_and_reassert_rls(session, current_user.clerk_user_id)
         session.refresh(prefs)
-    return prefs
+    return _to_user_preferences_response(prefs)
+
 
 @router.put("/user/preferences", response_model=UserPreferencesResponse)
 def update_user_preferences(
     request: UpdatePreferencesRequest,
     current_user: CurrentUser = Depends(get_current_user),
-    session: Session = Depends(get_session)):
+    session: Session = Depends(get_session),
+) -> UserPreferencesResponse:
+    if request.scheduler_algorithm == "fsrs" and not settings.fsrs_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="FSRS scheduling is not enabled.",
+        )
+
     statement = select(UserPreferences).where(UserPreferences.clerk_user_id == current_user.clerk_user_id)
     prefs = session.exec(statement).first()
     if not prefs:
@@ -95,11 +131,15 @@ def update_user_preferences(
         prefs.daily_review_goal = request.daily_review_goal
     if request.sm2_aggressiveness is not None:
         prefs.sm2_aggressiveness = request.sm2_aggressiveness
+    if request.scheduler_algorithm is not None:
+        prefs.scheduler_algorithm = request.scheduler_algorithm
+    if request.desired_retention is not None:
+        prefs.desired_retention = request.desired_retention
 
     prefs.updated_at = datetime.now(timezone.utc)
     commit_and_reassert_rls(session, current_user.clerk_user_id)
     session.refresh(prefs)
-    return prefs
+    return _to_user_preferences_response(prefs)
 
 @router.get("/user/stats", response_model=UserStatsResponse)
 def get_user_stats(current_user: CurrentUser = Depends(get_current_user), session: Session = Depends(get_session)):

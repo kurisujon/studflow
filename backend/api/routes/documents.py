@@ -58,6 +58,7 @@ from services.storage import (
     delete_file_from_storage,
     validate_document_storage_path,
 )
+from services.study_service import get_effective_scheduler, load_user_preferences
 from tasks.document_processing import process_document_task, reindex_document_task
 from core.task_provenance import build_task_headers
 
@@ -148,9 +149,43 @@ class FlashcardResponse(BaseModel):
     interval: int
     repetition: int
     easiness_factor: float
+    scheduler_used: Literal["sm2", "fsrs"] = "sm2"
+    fsrs_state: Literal["new", "learning", "review", "relearning"] = "new"
+    fsrs_stability: float | None = None
+    fsrs_difficulty: float | None = None
+    fsrs_lapses: int = 0
+
 
 class ReviewFlashcardRequest(BaseModel):
     rating: Literal["again", "hard", "good", "easy"]
+    review_duration_ms: int | None = Field(default=None, ge=0, le=3_600_000)
+
+
+def to_flashcard_response(
+    flashcard: Flashcard,
+    *,
+    scheduler_used: Literal["sm2", "fsrs"] = "sm2",
+) -> FlashcardResponse:
+    fsrs_state = (
+        cast(Literal["new", "learning", "review", "relearning"], flashcard.fsrs_state)
+        if flashcard.fsrs_state in {"new", "learning", "review", "relearning"}
+        else "new"
+    )
+    return FlashcardResponse(
+        id=flashcard.id,
+        front=flashcard.front,
+        back=flashcard.back,
+        order_index=flashcard.order_index,
+        next_review_date=flashcard.next_review_date,
+        interval=flashcard.interval,
+        repetition=flashcard.repetition,
+        easiness_factor=flashcard.easiness_factor,
+        scheduler_used=scheduler_used,
+        fsrs_state=fsrs_state,
+        fsrs_stability=flashcard.fsrs_stability,
+        fsrs_difficulty=flashcard.fsrs_difficulty,
+        fsrs_lapses=flashcard.fsrs_lapses,
+    )
 
 
 class QuizQuestionResponse(BaseModel):
@@ -880,6 +915,8 @@ def get_study_document(document_id: uuid.UUID, current_user: CurrentUser = Depen
         ).all()
 
     summary_payload = _parse_summary_payload(summary.content if summary else None)
+    prefs = load_user_preferences(session, current_user.clerk_user_id)
+    effective_scheduler = get_effective_scheduler(prefs)
 
     return StudyDocumentResponse(
         id=document.id,
@@ -889,16 +926,7 @@ def get_study_document(document_id: uuid.UUID, current_user: CurrentUser = Depen
         summary=_format_summary_text(summary_payload),
         summary_data=summary_payload.model_dump() if summary_payload else None,
         flashcards=[
-            FlashcardResponse(
-                id=flashcard.id,
-                front=flashcard.front,
-                back=flashcard.back,
-                order_index=flashcard.order_index,
-                next_review_date=flashcard.next_review_date,
-                interval=flashcard.interval,
-                repetition=flashcard.repetition,
-                easiness_factor=flashcard.easiness_factor,
-            )
+            to_flashcard_response(flashcard, scheduler_used=effective_scheduler)
             for flashcard in flashcards
         ],
         quiz=[
@@ -928,16 +956,9 @@ def create_document_flashcard(
         front=payload.front,
         back=payload.back,
     )
-    return FlashcardResponse(
-        id=flashcard.id,
-        front=flashcard.front,
-        back=flashcard.back,
-        order_index=flashcard.order_index,
-        next_review_date=flashcard.next_review_date,
-        interval=flashcard.interval,
-        repetition=flashcard.repetition,
-        easiness_factor=flashcard.easiness_factor,
-    )
+    prefs = load_user_preferences(session, current_user.clerk_user_id)
+    effective_scheduler = get_effective_scheduler(prefs)
+    return to_flashcard_response(flashcard, scheduler_used=effective_scheduler)
 
 
 @router.get("/documents/{document_id}/quiz-attempts", response_model=list[QuizAttemptResponse])
