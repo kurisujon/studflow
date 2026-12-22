@@ -1,4 +1,20 @@
 export type AIRetrievalMode = "document" | "web" | "hybrid";
+export type AIInteractionMode = "explain" | "tutor";
+export type AITutorAction = "auto" | "hint" | "reveal" | "new_question";
+export type AITutorStage = "probe" | "check" | "hint" | "reveal";
+export type AITutorAssessment = "correct" | "partial" | "incorrect";
+
+export type AITutorMetadata = {
+  stage: AITutorStage;
+  hint_level: number;
+  max_hints: number;
+  assessment: AITutorAssessment | null;
+  target_concept: string;
+  allow_hint: boolean;
+  allow_reveal: boolean;
+  allow_new_question: boolean;
+};
+
 export type AIChatAnswerStatus =
   | "ANSWERED"
   | "PARTIALLY_ANSWERED"
@@ -58,6 +74,8 @@ export type AIChatMessage = {
   content: string;
   selected_text: string | null;
   retrieval_mode: AIRetrievalMode;
+  interaction_mode: AIInteractionMode;
+  tutor_metadata: AITutorMetadata | null;
   suggested_followups: string[];
   citations: AIChatCitation[];
   status: AIChatAnswerStatus;
@@ -77,10 +95,13 @@ export type AIChatAnswer = {
   citations: AIChatCitation[];
   suggested_followups: string[];
   status: AIChatAnswerStatus;
+  interaction_mode: AIInteractionMode;
+  tutor_metadata: AITutorMetadata | null;
   search_attribution_html: string | null;
 };
 
 export type AICapabilities = {
   web_grounding_enabled: boolean;
   web_grounding_daily_limit: number;
+  tutor_mode_enabled: boolean;
 };
