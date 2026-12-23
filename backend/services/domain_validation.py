@@ -693,9 +693,9 @@ def apply_semantic_validation(
     structurally_valid: DomainConversationAnswer,
     evaluations: list[RawCitationEvaluation]
 ) -> SemanticallyValidatedAnswer:
-    # Map eval results for quick lookup: (claim_text, evidence_id) -> support_level
+    # Map eval results for quick lookup: (claim_text, evidence_id) -> RawCitationEvaluation
     eval_map = {
-        (ev.claim_text, ev.evidence_id): ev.support_level
+        (ev.claim_text, ev.evidence_id): ev
         for ev in evaluations
     }
 
@@ -704,14 +704,28 @@ def apply_semantic_validation(
     for claim in structurally_valid.claims:
         valid_citations = []
         for eid in claim.cited_evidence_ids:
-            support_level_str = eval_map.get((claim.claim_text, eid), "UNSUPPORTED")
+            evaluation = eval_map.get((claim.claim_text, eid))
+            support_level_str = evaluation.support_level if evaluation is not None else "UNSUPPORTED"
             try:
                 support_level = CitationSupportLevel(support_level_str)
             except ValueError:
                 support_level = CitationSupportLevel.UNSUPPORTED
 
+            supporting_quote: str | None = None
+            if (
+                support_level == CitationSupportLevel.SUPPORTED
+                and evaluation is not None
+                and isinstance(evaluation.supporting_quote, str)
+            ):
+                stripped_quote = evaluation.supporting_quote.strip()
+                supporting_quote = stripped_quote or None
+
             valid_citations.append(
-                ValidatedCitation(evidence_id=eid, support_level=support_level)
+                ValidatedCitation(
+                    evidence_id=eid,
+                    support_level=support_level,
+                    supporting_quote=supporting_quote,
+                )
             )
 
         semantically_valid_claims.append(
