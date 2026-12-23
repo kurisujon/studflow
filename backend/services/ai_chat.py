@@ -52,6 +52,7 @@ from services.domain_validation import (
     validate_tutor_answer,
 )
 from services.documents import get_document_index_readiness, search_owned_similar_chunks
+from services.quote_matching import MatchedQuote, match_quote_in_chunk
 from services.retrieval_quality import evaluate_retrieval_quality
 from services.web_grounding import WebSource, retrieve_verified_web_sources
 
@@ -588,6 +589,7 @@ def _teaching_topic_keywords(context: str | None) -> str | None:
 
 
 from schemas.domain import (
+    CitationSupportLevel,
     ClaimProvenance,
     ConversationAnswerMode,
     ConversationGenerationPath,
@@ -1241,6 +1243,31 @@ def _enforce_web_grounding_daily_limit(
         raise WebGroundingRateLimitedError
 
 
+def _extract_verified_quote_map(
+    *,
+    claims: Sequence[SemanticallyValidatedClaim],
+    source_registry: dict[str, RetrievedChatChunk],
+) -> dict[str, MatchedQuote]:
+    """Verify SUPPORTED document citation quotes against retrieved chunk content."""
+    quote_map: dict[str, MatchedQuote] = {}
+    for claim in claims:
+        if getattr(claim, "provenance", ClaimProvenance.DOCUMENT) != ClaimProvenance.DOCUMENT:
+            continue
+        for citation in claim.citations:
+            if citation.support_level != CitationSupportLevel.SUPPORTED:
+                continue
+            eid = citation.evidence_id
+            if not eid.startswith("e_") or eid in quote_map:
+                continue
+            chunk = source_registry.get(eid)
+            if chunk is None:
+                continue
+            matched = match_quote_in_chunk(citation.supporting_quote, chunk.content)
+            if matched is not None:
+                quote_map[eid] = matched
+    return quote_map
+
+
 def _build_citation_payloads(
     *,
     cited_eids: set[str],
@@ -1248,6 +1275,7 @@ def _build_citation_payloads(
     web_registry: dict[str, WebSource],
     document_id: uuid.UUID,
     document_title: str,
+    quote_map: dict[str, MatchedQuote] | None = None,
 ) -> list[CitationResponse]:
     web_index_offset = max(
         (
@@ -1267,6 +1295,7 @@ def _build_citation_payloads(
             if index is None:
                 continue
             chunk = source_registry[eid]
+            matched_quote = quote_map.get(eid) if quote_map else None
             payloads.append(
                 CitationResponse(
                     id=uuid.uuid4(),
@@ -1278,6 +1307,17 @@ def _build_citation_payloads(
                     chunk_id=chunk.id,
                     page_number=chunk.page_number,
                     excerpt=chunk.content.strip()[:500] or None,
+                    quote=matched_quote.quote if matched_quote is not None else None,
+                    quote_start=(
+                        matched_quote.quote_start
+                        if matched_quote is not None
+                        else None
+                    ),
+                    quote_end=(
+                        matched_quote.quote_end
+                        if matched_quote is not None
+                        else None
+                    ),
                 )
             )
         elif eid.startswith("w_") and eid in web_registry:
@@ -1631,6 +1671,7 @@ def send_conversation_message(
 
     source_registry: dict[str, RetrievedChatChunk] = {}
     web_registry: dict[str, WebSource] = {}
+    surviving_doc_claims: list[SemanticallyValidatedClaim] = []
     search_attribution_html: str | None = None
     persisted_tutor_metadata: TutorMetadataResponse | None = None
 
@@ -1689,6 +1730,7 @@ def send_conversation_message(
                     message_status = ChatAnswerStatus.INSUFFICIENT_EVIDENCE
                     persisted_tutor_metadata = prev_tutor_metadata
                 else:
+                    surviving_doc_claims = list(filtered_tutor_answer.claims)
                     effective_followups = (
                         validated_tutor.suggested_followups
                         if tutor_b6_status == ChatAnswerStatus.ANSWERED
@@ -1824,6 +1866,7 @@ def send_conversation_message(
                 message_status = ChatAnswerStatus.INSUFFICIENT_EVIDENCE
                 search_attribution_html = None
             else:
+                surviving_doc_claims = list(doc_claims)
                 if not web_claims:
                     search_attribution_html = None
                 if doc_claims and web_claims:
@@ -1981,6 +2024,7 @@ def send_conversation_message(
                     effective_followups = []
                     message_status = ChatAnswerStatus.INSUFFICIENT_EVIDENCE
                 else:
+                    surviving_doc_claims = list(generated.claims)
                     effective_followups = generated.suggested_followups
                     message_status = b6_status
                     if mixed_source_unverified:
@@ -1988,12 +2032,17 @@ def send_conversation_message(
                             f"{MIXED_SOURCE_UNVERIFIED_NOTICE}\n\n{answer_markdown}"
                         )
 
+    quote_map = _extract_verified_quote_map(
+        claims=surviving_doc_claims,
+        source_registry=source_registry,
+    )
     citation_payloads = _build_citation_payloads(
         cited_eids=cited_eids,
         source_registry=source_registry,
         web_registry=web_registry,
         document_id=document_id,
         document_title=document_title,
+        quote_map=quote_map,
     )
 
     return _persist_conversation_turn(

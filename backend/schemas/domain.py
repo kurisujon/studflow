@@ -195,6 +195,7 @@ class CitationSupportLevel(str, Enum):
 class ValidatedCitation(BaseModel):
     evidence_id: str
     support_level: CitationSupportLevel
+    supporting_quote: str | None = None
 
 class SemanticallyValidatedClaim(BaseModel):
     claim_text: str
