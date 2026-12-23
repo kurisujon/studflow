@@ -8,8 +8,16 @@ from sqlalchemy import text, func
 from core.config import settings
 from core.database import engine, get_session, commit_and_reassert_rls
 from core.auth import get_authenticated_user_id, get_current_user, CurrentUser
-from models.tables import UserPreferences, Document, Flashcard, QuizAttempt, QuizQuestion
+from models.tables import (
+    Document,
+    Flashcard,
+    FlashcardReview,
+    QuizAttempt,
+    QuizQuestion,
+    UserPreferences,
+)
 from services.clerk_users import get_user_access_profile
+from services.fsrs import ensure_utc
 
 router = APIRouter()
 
@@ -168,9 +176,22 @@ def get_user_stats(current_user: CurrentUser = Depends(get_current_user), sessio
         total_pct = sum([(a.score / a.total_questions)*100 for a in attempts if a.total_questions > 0])
         avg_score = int(total_pct / len(attempts))
 
-    # Very simple streak logic based on quiz attempts (could be expanded to flashcard reviews)
+    # Streak logic combines quiz attempts and (when enabled) flashcard reviews
     today = datetime.now(timezone.utc).date()
-    activity_dates = set([a.created_at.date() for a in attempts])
+    activity_dates = {ensure_utc(a.created_at).date() for a in attempts}
+    if settings.fsrs_shadow_enabled:
+        window_start = datetime(
+            today.year,
+            today.month,
+            today.day,
+            tzinfo=timezone.utc,
+        ) - timedelta(days=6)
+        review_timestamps = session.exec(
+            select(FlashcardReview.reviewed_at)
+            .where(FlashcardReview.document_id.in_(doc_ids))
+            .where(FlashcardReview.reviewed_at >= window_start)
+        ).all()
+        activity_dates.update(ensure_utc(ts).date() for ts in review_timestamps)
 
     streak_activity = []
     for i in range(6, -1, -1):
