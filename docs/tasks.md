@@ -392,31 +392,43 @@ Prerequisite: the V2.1.1 RLS runtime transition and the deployment of the Phase 
 
 - [ ] Clean up untracked local scratch scripts/logs in repository root before committing docs updates
 
-## Phase F: Trust & Study-Loop Depth (Planned — see `docs/phase-f-spec.md`)
+## Phase F: Trust & Study-Loop Depth (In Progress on `main` @ `f8e1f12` — see `docs/phase-f-spec.md`)
 
 ### Prerequisite: Local RLS Test Environment
-- [ ] Add `docker-compose.test.yml` (`pgvector/pgvector:pg16` with healthcheck) and `app_role` init script matching `pipeline.yml:135-152`
-- [ ] Document the one-command local RLS test run in `docs/cicd.md`
-- [ ] Verify `backend/eval/test_rls_integration.py` and `backend/eval/test_rls_mid_request_commit.py` pass locally
-- [ ] Add a CI/unit check asserting `RUNTIME_TABLES` stays aligned across `pipeline.yml`, `scripts/runtime_database_transition.py`, `scripts/check_runtime_database.py`, and `backend/eval/test_rls_integration.py`
+- [x] Add `docker-compose.test.yml` (`pgvector/pgvector:pg16` with healthcheck) and `app_role` init script (`deploy/postgres-test/01-init-app-role.sql`) matching `pipeline.yml:135-152`
+- [x] Document the one-command local RLS test run (`scripts/run_local_rls_tests.py`) in `docs/cicd.md`
+- [x] Verify `backend/eval/test_rls_integration.py` and `backend/eval/test_rls_mid_request_commit.py` pass locally against PostgreSQL `app_role`
+- [x] Add a unit check (`scripts/tests/test_runtime_tables_sync.py`) asserting `RUNTIME_TABLES` stays aligned across `pipeline.yml`, `scripts/runtime_database_transition.py`, `scripts/check_runtime_database.py`, `scripts/run_local_rls_tests.py`, and `backend/eval/test_rls_integration.py`
 
 ### F1: Prompt-Injection Hardening
-- [ ] F1.1: Add `system_instruction` support to `_generate_structured` and `_generate_with_search` in `backend/services/llm_provider.py` and split all `backend/services/ai_service.py` prompt call sites
-- [ ] F1.1: Verify C3 candidate vs `c3_baseline_v2` via `backend/eval/run_c6.py`
-- [ ] F1.2: Create unified output sanitizer entry point covering all chat paths/fields (`STRICT_DOCUMENT`, `WEB`, `TEACHING`, `CLARIFICATION`, `clarification_question`, `suggested_followups`) plus `validate_summary`, `validate_flashcards`, `validate_quiz`, and `explain_selection`
-- [ ] F1.2: Fix `_MARKDOWN_LINK_RE` image-prefix leak (`![alt](...)`), block `data:`/`javascript:`/protocol-relative schemes everywhere, and strip bare `http(s)://`/`www.` URLs on chat paths only
-- [ ] F1.3: Add offline boundary/sanitizer eval fixtures and a separate live canary injection eval suite (keeping `c1-v1` and `c3_baseline_v2` untouched)
-- [ ] F1.3 follow-up: Add `run_injection.py` to the `docs/agents.md` Test Matrix after F1.3 merges
-- [ ] Update `docs/architecture.md`, `docs/tasks.md`, and `docs/roadmap.md`
+- [x] F1.1: Add `system_instruction` support to `_generate_structured` and `_generate_with_search` in `backend/services/llm_provider.py` and split all `backend/services/ai_service.py` prompt call sites (`PR #25`)
+- [x] F1.1: Verify C3 candidate vs `c3_baseline_v2` via `backend/eval/run_c6.py` (including pinned `gemini-3.5-flash-lite` in `PR-M1` / `PR #29`)
+- [x] F1.2: Create unified output sanitizer entry point (`sanitize_model_text`) covering all chat paths/fields (`STRICT_DOCUMENT`, `WEB`, `TEACHING`, `CLARIFICATION`, `clarification_question`, `suggested_followups`) plus `validate_summary`, `validate_flashcards`, `validate_quiz`, and `validate_selection_explanation` (`PR #26`)
+- [x] F1.2: Fix `_MARKDOWN_LINK_RE` image-prefix leak (`![alt](...)`), block `data:`/`javascript:`/protocol-relative schemes everywhere, and strip bare `http(s)://`/`www.` URLs on chat paths only
+- [x] F1.3: Add offline boundary/sanitizer eval fixtures (`backend/eval/test_prompt_injection.py`) and a separate live canary injection eval suite (`backend/eval/run_injection.py`, keeping `c1-v1` and `c3_baseline_v2` untouched) (`PR #27`)
+- [x] F1.3 follow-up: Add `run_injection.py` to the `docs/agents.md` Test Matrix (`PR #30`)
+- [x] Update `docs/architecture.md`, `docs/tasks.md`, and `docs/roadmap.md`
 
-### F2: Citation Source Passage Drawer (Schema-Migration Release Path)
-- [ ] F2.1: Add `supporting_quote` to `RawCitationEvaluation` (`evaluate_citations`), validate server-side against `DocumentChunk.content`, and map one verified quote per unique `AIMessageCitation` row
-- [ ] F2.2: Add Alembic migration (`quote`, `quote_start`, `quote_end` + check constraint on `ai_message_citations`) and expose `AIMessageCitation.id` + quote fields in `CitationResponse`, `_citation_response`, and `AIChatCitation`
-- [ ] F2.3: Add `GET /api/ai/citations/{citation_id}/passage` under `/api/ai` with `TenantSession` authz, ±1,200-char context window, `stale` detection, and deleted-chunk `excerpt` fallback
-- [ ] F2.4: Make `[n]` chips in `SafeMessageContent.tsx` and document entries in `AIConversationSources.tsx` open `SourcePassageDrawer` (keyboard accessible, Esc close, focus trap & return)
-- [ ] F2 Tests & Eval: backend passage/offset tests, live RLS suite expansion, quote verbatim rate eval metric, and responsive/keyboard manual QA
+### F2: Citation Source Passage Drawer (Schema-Migration Release Path; Backend `F2-A` & UI `F2-B` Merged, Pre-Deploy)
+- [x] F2.1a: Implement server-side quote matching and character offset calculation (`backend/services/quote_matching.py`, `match_quote_in_chunk`) against `DocumentChunk.content` (`F2-A`)
+- [ ] F2.1b: Add `supporting_quote` to `RawCitationEvaluation` (`evaluate_citations` in `backend/services/ai_service.py`) and wire quote extraction into `_build_citation_payloads` (`backend/services/ai_chat.py`) so generated document citations populate `quote` / `quote_start` / `quote_end` automatically
+- [x] F2.2: Add Alembic migration `20261120_0001_add_citation_quote_fields.py` (`quote`, `quote_start`, `quote_end` + check constraints on `ai_message_citations`) and expose `AIMessageCitation.id` + quote fields in `CitationResponse`, `_citation_response`, and `AIChatCitation` (`F2-A`)
+- [x] F2.3: Add `GET /api/ai/citations/{citation_id}/passage` under `/api/ai` with `TenantSession` authz, `±1,200`-char context window, `stale` detection, and deleted-chunk `excerpt` fallback (`F2-A`)
+- [x] F2.4: Make `[n]` chips in `SafeMessageContent.tsx` and document entries in `AIConversationSources.tsx` open `SourcePassageDrawer.tsx` (keyboard accessible, Esc close, focus trap & return) (`F2-B`)
+- [x] F2 Tests (Backend + RLS): Add backend passage/offset unit tests (`backend/test_citation_passage.py`) and live RLS suite expansion (`backend/eval/test_rls_integration.py`)
+- [ ] F2 Remaining Validation: Add "quote verbatim rate" eval metric and complete F2-B interactive browser spot-check (responsive widths `1440 / 1024 / 768 / 390 px`, keyboard walkthrough, emoji/non-ASCII text before quote, and long passage scrolling to highlight) before release
 
-### F3–F5: Study-Loop Depth (Upcoming)
-- [ ] F3: Tutor mode generation path (Socratic prompts, hint ladder, evidence-checked answers, citations preserved)
-- [ ] F4: FSRS scheduler + `flashcard_reviews` review log (1-hop RLS, `RUNTIME_TABLES` grants, shadow rollout, progress retention curve)
+### F3: Socratic Tutor Mode (Merged Behind `TUTOR_MODE_ENABLED=false`, Pre-Deploy)
+- [x] F3.1a: Add additive `interaction_mode` and `tutor_metadata` columns/constraints on `ai_messages` (`20261201_0001_add_tutor_mode_fields_to_ai_messages.py`), `TUTOR_MODE_ENABLED=false` flag + `GET /api/ai/capabilities`, and persistence plumbing
+- [x] F3.1b: Implement `TutorTurnAnswer`, `system_instruction` tutor prompts, `validate_tutor_answer`, deterministic `MAX_HINTS=3` state machine in `backend/services/ai_chat.py`, `409`/`422` route guards, and offline unit/eval coverage (`backend/test_tutor_mode.py`, `backend/eval/test_tutor_mode_eval.py`) (`PR #31`)
+- [x] F3.2: Implement capability-gated Explain/Tutor UI toggle, Document-mode lock indicator, Tutor/assessment badges, `probe`-turn flashcard disable, and action chips (`AIStudyAssistantPanel.tsx`, `AIConversationMessage.tsx`, `frontend/types/ai-chat.ts`, `frontend/lib/api/ai-chat.ts`, `frontend/app/globals.css`) (`PR #32`)
+- [ ] F3 Gate before enabling `TUTOR_MODE_ENABLED=true`: Complete interactive browser QA (responsive widths, keyboard walkthrough, reload persistence, `probe` flashcard guard) and human-authorized live tutor spot-check (anti-sycophancy and zero answer leaks at `hint_level` `0..2`)
+
+### F4: FSRS-6 Scheduling & Review Log (Merged Behind `FSRS_SHADOW_ENABLED=false` & `FSRS_ENABLED=false`, Pre-Deploy)
+- [x] F4.1a: Add `flashcard_reviews` table + 1-hop RLS policy, additive FSRS columns on `flashcards` and `user_preferences` (`20261210_0001_add_fsrs_schema_and_flashcard_reviews.py`), all 5 synced `RUNTIME_TABLES` lists (15 tables), default-off flags with startup validation, and `commit_and_reassert_rls` parity in `backend/services/study_service.py` (`PR #28`)
+- [x] F4.1b: Implement pure-Python FSRS-6 engine pinned to `open-spaced-repetition/py-fsrs` `v6.3.4` (`cb8b14e5157d14e7f8e448be2e5cbb933197ff6c`) in `backend/services/fsrs.py`, 3-mode `review_flashcard` + shadow logging, `GET /api/study/flashcards/{id}/preview` and `/reviews`, `apply_daily_goal` queue cap on `/due`, `/api/user/preferences` `409`/`422` guards + `fsrs_available`, and golden-vector/API tests (`backend/test_fsrs.py`) (`PR #33`)
+- [x] F4.2: Implement capability-gated Spaced Repetition Scheduler settings (`SM-2` / `FSRS-6` + desired retention slider in `settings-form.tsx`), `All due / Daily goal` queue filter, review duration tracking, and interval preview hints in `DailyReviewHub.tsx` (`PR #34`)
+- [ ] F4 Follow-up & Staged Rollout: Decide optional `PR-F4.1c` (`flashcard_reviews` dates in `get_user_stats` 7-day streaks), complete interactive browser QA, execute schema-migration (`alembic upgrade head`) + `public.flashcard_reviews` CRUD grant to `app_user`, and roll out `FSRS_SHADOW_ENABLED=true` followed by `FSRS_ENABLED=true`
+
+### F5: Exam Planner (Upcoming)
 - [ ] F5: Exam planner (`study_sets` and exam/goal schema with RLS + grants, scheduler across due cards, weak quiz topics, and days remaining)
