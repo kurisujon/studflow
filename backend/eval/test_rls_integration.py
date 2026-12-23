@@ -22,8 +22,11 @@ from models.tables import (
     Document,
     DocumentChunk,
     DocumentStatus,
+    ExamGoal,
     Flashcard,
     FlashcardReview,
+    StudySet,
+    StudySetDocument,
 )
 from tasks.document_processing import process_document_task
 
@@ -33,6 +36,7 @@ RUNTIME_TABLES = (
     "flashcards", "document_chunks", "quizzes", "quiz_attempts",
     "related_videos", "study_annotations", "ai_history", "ai_messages",
     "quiz_questions", "ai_message_citations", "flashcard_reviews",
+    "study_sets", "study_set_documents", "exam_goals",
 )
 
 
@@ -571,3 +575,209 @@ def test_flashcard_reviews_rls_owner_crud_and_cross_tenant_isolation() -> None:
 
     with Session(engine) as identityless:
         assert identityless.get(FlashcardReview, owner_review_id) is None
+
+
+def test_exam_planner_rls_dual_ownership_and_cascades() -> None:
+    owner = f"user_a_{uuid.uuid4()}"
+    other = f"user_b_{uuid.uuid4()}"
+    owner_doc1_id = uuid.uuid4()
+    owner_doc2_id = uuid.uuid4()
+    other_doc_id = uuid.uuid4()
+    owner_set_id = uuid.uuid4()
+    other_set_id = uuid.uuid4()
+    owner_link1_id = uuid.uuid4()
+    owner_link2_id = uuid.uuid4()
+    owner_exam_id = uuid.uuid4()
+    future_exam_date = datetime(2027, 5, 15, 9, 0, tzinfo=timezone.utc)
+
+    with tenant_session(owner) as session:
+        session.add(_document(owner_doc1_id, owner, "exam-notes-1.pdf"))
+        session.add(_document(owner_doc2_id, owner, "exam-notes-2.pdf"))
+        session.add(
+            StudySet(
+                id=owner_set_id,
+                clerk_user_id=owner,
+                title="Biology Midterm",
+                description="Chapters 1-4",
+            )
+        )
+        session.commit()
+
+        loaded_set = session.get(StudySet, owner_set_id)
+        assert loaded_set is not None
+        assert loaded_set.title == "Biology Midterm"
+
+        assert (
+            session.exec(
+                update(StudySet)
+                .where(StudySet.id == owner_set_id)
+                .values(title="Biology Final")
+            ).rowcount
+            == 1
+        )
+        session.commit()
+        session.expire_all()
+        updated_set = session.get(StudySet, owner_set_id)
+        assert updated_set is not None
+        assert updated_set.title == "Biology Final"
+
+        session.add(
+            StudySetDocument(
+                id=owner_link1_id,
+                study_set_id=owner_set_id,
+                document_id=owner_doc1_id,
+            )
+        )
+        session.add(
+            StudySetDocument(
+                id=owner_link2_id,
+                study_set_id=owner_set_id,
+                document_id=owner_doc2_id,
+            )
+        )
+        session.add(
+            ExamGoal(
+                id=owner_exam_id,
+                clerk_user_id=owner,
+                study_set_id=owner_set_id,
+                title="Final Exam",
+                exam_date=future_exam_date,
+                target_readiness=0.90,
+                daily_study_minutes=45,
+                status="active",
+            )
+        )
+        session.commit()
+
+        assert session.get(StudySetDocument, owner_link1_id) is not None
+        assert session.get(ExamGoal, owner_exam_id) is not None
+
+    with tenant_session(other) as session:
+        session.add(_document(other_doc_id, other, "other-notes.pdf"))
+        session.add(
+            StudySet(
+                id=other_set_id,
+                clerk_user_id=other,
+                title="Other User Set",
+            )
+        )
+        session.commit()
+
+        # Cross-tenant SELECT, UPDATE, DELETE see zero rows across all 3 tables.
+        assert session.get(StudySet, owner_set_id) is None
+        assert session.get(StudySetDocument, owner_link1_id) is None
+        assert session.get(ExamGoal, owner_exam_id) is None
+        assert (
+            session.exec(
+                update(StudySet)
+                .where(StudySet.id == owner_set_id)
+                .values(title="Hijacked")
+            ).rowcount
+            == 0
+        )
+        assert (
+            session.exec(
+                update(ExamGoal)
+                .where(ExamGoal.id == owner_exam_id)
+                .values(status="archived")
+            ).rowcount
+            == 0
+        )
+        assert (
+            session.exec(
+                delete(StudySet).where(StudySet.id == owner_set_id)
+            ).rowcount
+            == 0
+        )
+        assert (
+            session.exec(
+                delete(StudySetDocument).where(StudySetDocument.id == owner_link1_id)
+            ).rowcount
+            == 0
+        )
+        assert (
+            session.exec(
+                delete(ExamGoal).where(ExamGoal.id == owner_exam_id)
+            ).rowcount
+            == 0
+        )
+        session.rollback()
+
+        # Cross-tenant INSERT on study_sets rejected by RLS WITH CHECK.
+        session.add(
+            StudySet(
+                clerk_user_id=owner,
+                title="Spoofed Set",
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
+        # Dual-ownership WITH CHECK rejects attaching other's document to owner's set.
+        session.add(
+            StudySetDocument(
+                study_set_id=owner_set_id,
+                document_id=other_doc_id,
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
+        # Dual-ownership WITH CHECK rejects inserting exam_goals targeting owner's set.
+        session.add(
+            ExamGoal(
+                clerk_user_id=other,
+                study_set_id=owner_set_id,
+                title="Hijacked Goal",
+                exam_date=future_exam_date,
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
+    # Dual-ownership WITH CHECK also rejects owner attaching other's document to owner's set.
+    with tenant_session(owner) as session:
+        session.add(
+            StudySetDocument(
+                study_set_id=owner_set_id,
+                document_id=other_doc_id,
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
+        # Deleting owner_doc1 cascades owner_link1 only; study_set, owner_link2, exam_goal remain.
+        assert (
+            session.exec(
+                delete(Document).where(Document.id == owner_doc1_id)
+            ).rowcount
+            == 1
+        )
+        session.commit()
+        session.expire_all()
+        assert session.get(StudySetDocument, owner_link1_id) is None
+        assert session.get(StudySetDocument, owner_link2_id) is not None
+        assert session.get(StudySet, owner_set_id) is not None
+        assert session.get(ExamGoal, owner_exam_id) is not None
+
+        # Deleting owner_set cascades remaining link2 and exam_goal under FORCE ROW LEVEL SECURITY.
+        assert (
+            session.exec(
+                delete(StudySet).where(StudySet.id == owner_set_id)
+            ).rowcount
+            == 1
+        )
+        session.commit()
+        session.expire_all()
+        assert session.get(StudySet, owner_set_id) is None
+        assert session.get(StudySetDocument, owner_link2_id) is None
+        assert session.get(ExamGoal, owner_exam_id) is None
+
+    with Session(engine) as identityless:
+        assert identityless.get(StudySet, owner_set_id) is None
+        assert identityless.get(StudySetDocument, owner_link1_id) is None
+        assert identityless.get(ExamGoal, owner_exam_id) is None

@@ -236,6 +236,10 @@ class Document(SQLModel, table=True):
     annotations: list["StudyAnnotation"] = Relationship(back_populates="document")
     ai_history_items: list["AIHistory"] = Relationship(back_populates="document")
     ai_conversations: list["AIConversation"] = Relationship(back_populates="document")
+    study_set_links: list["StudySetDocument"] = Relationship(
+        back_populates="document",
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -856,3 +860,168 @@ class AIMessageCitation(SQLModel, table=True):
     quote_end: Optional[int] = Field(default=None, gt=0, nullable=True)
 
     message: Optional[AIMessage] = Relationship(back_populates="citations")
+
+
+# ---------------------------------------------------------------------------
+# StudySet / StudySetDocument / ExamGoal (Phase F5 Exam Planner)
+# ---------------------------------------------------------------------------
+
+
+class StudySet(SQLModel, table=True):
+    __tablename__ = "study_sets"
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(title)) >= 1",
+            name="ck_study_sets_title_nonempty",
+        ),
+    )
+
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
+        nullable=False,
+    )
+    clerk_user_id: str = Field(index=True, nullable=False)
+    title: str = Field(max_length=160, nullable=False)
+    description: Optional[str] = Field(default=None, nullable=True)
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        sa_column=Column(
+            DateTime(timezone=True),
+            nullable=False,
+            server_default=func.now(),
+        ),
+    )
+    updated_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        sa_column=Column(
+            DateTime(timezone=True),
+            nullable=False,
+            server_default=func.now(),
+        ),
+    )
+
+    documents: list["StudySetDocument"] = Relationship(
+        back_populates="study_set",
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
+    exam_goals: list["ExamGoal"] = Relationship(
+        back_populates="study_set",
+        sa_relationship_kwargs={"passive_deletes": True},
+    )
+
+
+class StudySetDocument(SQLModel, table=True):
+    __tablename__ = "study_set_documents"
+    __table_args__ = (
+        UniqueConstraint(
+            "study_set_id",
+            "document_id",
+            name="uq_study_set_documents_set_doc",
+        ),
+    )
+
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
+        nullable=False,
+    )
+    study_set_id: uuid.UUID = Field(
+        foreign_key="study_sets.id",
+        ondelete="CASCADE",
+        nullable=False,
+        index=True,
+    )
+    document_id: uuid.UUID = Field(
+        foreign_key="documents.id",
+        ondelete="CASCADE",
+        nullable=False,
+        index=True,
+    )
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        sa_column=Column(
+            DateTime(timezone=True),
+            nullable=False,
+            server_default=func.now(),
+        ),
+    )
+
+    study_set: Optional[StudySet] = Relationship(back_populates="documents")
+    document: Optional[Document] = Relationship(back_populates="study_set_links")
+
+
+class ExamGoal(SQLModel, table=True):
+    __tablename__ = "exam_goals"
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(title)) >= 1",
+            name="ck_exam_goals_title_nonempty",
+        ),
+        CheckConstraint(
+            "target_readiness >= 0.50 AND target_readiness <= 0.99",
+            name="ck_exam_goals_target_readiness",
+        ),
+        CheckConstraint(
+            "daily_study_minutes IS NULL OR "
+            "(daily_study_minutes >= 5 AND daily_study_minutes <= 480)",
+            name="ck_exam_goals_daily_study_minutes",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'completed', 'archived')",
+            name="ck_exam_goals_status",
+        ),
+        Index(
+            "ix_exam_goals_user_status_date",
+            "clerk_user_id",
+            "status",
+            "exam_date",
+        ),
+    )
+
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
+        nullable=False,
+    )
+    clerk_user_id: str = Field(index=True, nullable=False)
+    study_set_id: uuid.UUID = Field(
+        foreign_key="study_sets.id",
+        ondelete="CASCADE",
+        nullable=False,
+        index=True,
+    )
+    title: str = Field(max_length=160, nullable=False)
+    exam_date: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+    target_readiness: float = Field(
+        default=0.85,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("0.85")},
+    )
+    daily_study_minutes: Optional[int] = Field(default=None, nullable=True)
+    status: str = Field(
+        default="active",
+        max_length=16,
+        nullable=False,
+        sa_column_kwargs={"server_default": text("'active'")},
+    )
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        sa_column=Column(
+            DateTime(timezone=True),
+            nullable=False,
+            server_default=func.now(),
+        ),
+    )
+    updated_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        sa_column=Column(
+            DateTime(timezone=True),
+            nullable=False,
+            server_default=func.now(),
+        ),
+    )
+
+    study_set: Optional[StudySet] = Relationship(back_populates="exam_goals")

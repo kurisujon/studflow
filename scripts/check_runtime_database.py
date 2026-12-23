@@ -14,6 +14,7 @@ RUNTIME_TABLES = (
     "flashcards", "document_chunks", "quizzes", "quiz_attempts",
     "related_videos", "study_annotations", "ai_history", "ai_messages",
     "quiz_questions", "ai_message_citations", "flashcard_reviews",
+    "study_sets", "study_set_documents", "exam_goals",
 )
 
 
