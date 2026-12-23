@@ -274,6 +274,183 @@ Verified against `origin/main` @ `3eac887`.
 
 ---
 
-## F5 (outline)
+## F5: Exam planner
 
-**F5 Exam planner.** No `study_sets` table exists; `/dashboard/study-sets` queries `Document`. Define `study_sets` and exams/goals (ownership, RLS, grants) first, then the scheduler combining due cards, weak quiz topics, and days remaining. Schema-migration release path.
+Verified against `origin/main` @ `d8d09f7`.
+
+**Sequencing & Release Path:** F5's Alembic migration chains after **F4's revision** (`down_revision = "20261210_0001"` in `backend/alembic/versions/20261210_0001_add_fsrs_schema_and_flashcard_reviews.py:14`, current Alembic head on `origin/main`). F5 is independent of F1–F3 and consumes F4's additive `flashcards` scheduling columns when present while falling back cleanly to SM-2 fields when `FSRS_ENABLED=false` or `fsrs_stability IS NULL`. Ships via the **schema-migration + new-table grant release path** (`.github/workflows/application-release.yml:94-106`), expanding all 5 synced `RUNTIME_TABLES` lists (`scripts/tests/test_runtime_tables_sync.py:31-46`) from **15** to **18** tables.
+
+### Scope & non-goals (confirmed)
+- **Scope:** Persistent `study_sets`, `study_set_documents`, and `exam_goals` tables with dual-ownership RLS; pure-Python deterministic exam-readiness and daily study-plan engine (`backend/services/exam_planner.py`, **0 LLM calls**); dedicated `/api/planner/*` FastAPI router (`backend/api/routes/planner.py` mounted under `/api` in `backend/main.py:48-54`); `EXAM_PLANNER_ENABLED=false` feature flag in `backend/core/config.py` and `backend/.env.example`; and capability-gated Study Sets + Exam Planner UI on `/dashboard/study-sets` (`frontend/app/(app)/dashboard/study-sets/page.tsx:1-11`) plus an optional active-exam readiness summary widget on `/dashboard` (`frontend/app/(app)/dashboard/page.tsx:1-14`).
+- **Non-goals (v1):** No LLM-generated study schedules or additional Gemini API calls; no automatic mutation of FSRS-6 or SM-2 `flashcards.next_review_date` intervals (F5 surfaces exam-scoped due-card and weak-quiz practice queues non-destructively); no `.ics` calendar export or email/push notifications; no shared/collaborative multi-user study sets; and no removal of the existing per-document `DocumentLearningCard` grid on `/dashboard/study-sets`.
+
+### F5.1 Data model, constraints, dual-ownership RLS, grants, and feature flag
+- **UUID-only contract:** All 3 new tables use UUID primary keys (zero PostgreSQL sequences, preserving the zero-sequence check in `scripts/check_runtime_database.py`) and `DateTime(timezone=True)` timestamps normalized to UTC.
+- **New table `study_sets` (`backend/models/tables.py`, planned Alembic migration):**
+  - `id UUID PRIMARY KEY`
+  - `clerk_user_id VARCHAR NOT NULL` (`index=True`)
+  - `title VARCHAR(160) NOT NULL` (`ck_study_sets_title_nonempty`: `length(btrim(title)) >= 1`)
+  - `description TEXT NULL`
+  - `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()` (retain `server_default`)
+  - `updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()` (retain `server_default`)
+  - **RLS (`ENABLE` + `FORCE ROW LEVEL SECURITY`):** Direct `clerk_user_id` isolation (`USING` and `WITH CHECK` matching `clerk_user_id = current_setting('app.current_user_id', true)`).
+- **New table `study_set_documents` (`backend/models/tables.py`, planned Alembic migration):**
+  - `id UUID PRIMARY KEY`
+  - `study_set_id UUID NOT NULL REFERENCES study_sets(id) ON DELETE CASCADE` (indexed)
+  - `document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE` (indexed)
+  - `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()` (retain `server_default`)
+  - Unique constraint: `uq_study_set_documents_set_doc` on `(study_set_id, document_id)`.
+  - **Dual-ownership 1-hop RLS (`ENABLE` + `FORCE ROW LEVEL SECURITY`):** Both `USING` and `WITH CHECK` require ownership of **both** the parent `study_sets` row and the referenced `documents` row, making cross-tenant document attachment impossible even at the SQL layer:
+    ```sql
+    CREATE POLICY tenant_isolation_policy ON study_set_documents
+    FOR ALL
+    USING (
+        EXISTS (
+            SELECT 1 FROM study_sets
+            WHERE study_sets.id = study_set_documents.study_set_id
+            AND study_sets.clerk_user_id = current_setting('app.current_user_id', true)
+        )
+        AND EXISTS (
+            SELECT 1 FROM documents
+            WHERE documents.id = study_set_documents.document_id
+            AND documents.clerk_user_id = current_setting('app.current_user_id', true)
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM study_sets
+            WHERE study_sets.id = study_set_documents.study_set_id
+            AND study_sets.clerk_user_id = current_setting('app.current_user_id', true)
+        )
+        AND EXISTS (
+            SELECT 1 FROM documents
+            WHERE documents.id = study_set_documents.document_id
+            AND documents.clerk_user_id = current_setting('app.current_user_id', true)
+        )
+    );
+    ```
+- **New table `exam_goals` (`backend/models/tables.py`, planned Alembic migration):**
+  - `id UUID PRIMARY KEY`
+  - `clerk_user_id VARCHAR NOT NULL` (`index=True`)
+  - `study_set_id UUID NOT NULL REFERENCES study_sets(id) ON DELETE CASCADE` (indexed)
+  - `title VARCHAR(160) NOT NULL` (`ck_exam_goals_title_nonempty`: `length(btrim(title)) >= 1`)
+  - `exam_date TIMESTAMPTZ NOT NULL`
+  - `target_readiness FLOAT NOT NULL DEFAULT 0.85` (retain `server_default`; `ck_exam_goals_target_readiness`: `target_readiness >= 0.50 AND target_readiness <= 0.99`)
+  - `daily_study_minutes INT NULL` (`ck_exam_goals_daily_study_minutes`: `daily_study_minutes IS NULL OR (daily_study_minutes >= 5 AND daily_study_minutes <= 480)`)
+  - `status VARCHAR(16) NOT NULL DEFAULT 'active'` (retain `server_default`; `ck_exam_goals_status`: `status IN ('active', 'completed', 'archived')`)
+  - `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()` (retain `server_default`)
+  - `updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()` (retain `server_default`)
+  - Composite index: `ix_exam_goals_user_status_date` on `(clerk_user_id, status, exam_date)`.
+  - **RLS (`ENABLE` + `FORCE ROW LEVEL SECURITY`):** Direct `clerk_user_id` ownership on `USING`, plus `WITH CHECK` verifying both `clerk_user_id` and same-tenant ownership of the referenced `study_set_id`:
+    ```sql
+    CREATE POLICY tenant_isolation_policy ON exam_goals
+    FOR ALL
+    USING (clerk_user_id = current_setting('app.current_user_id', true))
+    WITH CHECK (
+        clerk_user_id = current_setting('app.current_user_id', true)
+        AND EXISTS (
+            SELECT 1 FROM study_sets
+            WHERE study_sets.id = exam_goals.study_set_id
+            AND study_sets.clerk_user_id = current_setting('app.current_user_id', true)
+        )
+    );
+    ```
+- **Symmetric `downgrade()`:** Drops policies, disables RLS, and drops tables in reverse FK order (`exam_goals`, `study_set_documents`, `study_sets`).
+- **`RUNTIME_TABLES` & grants (`15 -> 18` tables):**
+  - Append `study_sets`, `study_set_documents`, and `exam_goals` across **all 5** synced `RUNTIME_TABLES` lists verified by `scripts/tests/test_runtime_tables_sync.py:31-46`: `.github/workflows/pipeline.yml:150-152`, `scripts/check_runtime_database.py:12`, `scripts/runtime_database_transition.py:17`, `scripts/run_local_rls_tests.py:22`, and `backend/eval/test_rls_integration.py:31-36`.
+- **Feature flag (`backend/core/config.py`, `backend/.env.example`):**
+  - Add `exam_planner_enabled: bool = False` (`EXAM_PLANNER_ENABLED=false`) beside `tutor_mode_enabled` and `fsrs_enabled` (`backend/core/config.py:69-74`). Keep `backend/schemas/ai_chat.py` and `user_preferences` untouched.
+
+### F5.2 Deterministic readiness & daily study plan engine (`backend/services/exam_planner.py`)
+- **Pure Python (`0` LLM calls), UTC-normalized:** Normalize `now` and `exam_goal.exam_date` via `ensure_utc` (`backend/services/fsrs.py:164-168`):
+  - `days_remaining = max(0, (exam_date_utc.date() - now_utc.date()).days)`
+  - `is_overdue = exam_date_utc < now_utc`
+- **Flashcard workload & projected exam-date retention (`Flashcard`, `backend/models/tables.py:270-333`):**
+  - Partition all `Flashcard` rows belonging to `study_set_documents` into:
+    - `total_cards`
+    - `due_now_cards`: `ensure_utc(card.next_review_date) <= now_utc`
+    - `due_before_exam_cards`: `now_utc < ensure_utc(card.next_review_date) <= exam_date_utc`
+    - `new_cards`: `card.repetition == 0` and `card.fsrs_last_review_at is None`
+  - Projected recall probability `p_exam(card) in [0.0, 1.0]` evaluated at `target_dt = max(now_utc, exam_date_utc)`:
+    - **FSRS path (`card.fsrs_stability is not None` and `card.fsrs_last_review_at is not None`):** compute `calculate_retrievability(card.fsrs_stability, card.fsrs_last_review_at, target_dt)` (`backend/services/fsrs.py:222-231`).
+    - **SM-2 deterministic fallback (`card.fsrs_stability is None` or `FSRS_ENABLED=false`):** return `0.0` when `card.repetition == 0`; otherwise use `interval_days = max(1, card.interval)` and `horizon_days = max(1, days_remaining)` to compute `p_exam = min(0.98, max(0.20, 0.55 + 0.40 * min(1.0, interval_days / horizon_days) + 0.05 * min(card.repetition, 3) / 3.0))`.
+  - `predicted_card_retention = sum(p_exam) / total_cards` when `total_cards > 0`, else `None`.
+- **Quiz accuracy & weak topics (`QuizAttempt` / `QuizQuestion`, `backend/models/tables.py:542-584`):**
+  - Query recent `QuizAttempt` rows across the study set's `document_id`s (ordered `QuizAttempt.created_at.desc()`, bounded recent window matching `backend/api/routes/study.py:235-240`).
+  - `quiz_accuracy = mean(attempt.score / attempt.total_questions)` across attempts where `attempt.total_questions > 0` (`None` if zero valid attempts exist).
+  - Parse `QuizAttempt.incorrect_question_ids` JSON arrays safely (skipping malformed entries as in `backend/api/routes/study.py:242-258`) to collect deduplicated `weak_question_ids` scoped strictly to the study set's documents and rank them by failure count + recency.
+- **Composite `readiness_score` (`0..100`) & `urgency` tier:**
+  - Explicit empty/partial-signal weighting (`readiness_ratio`):
+    - Both `predicted_card_retention is not None` and `quiz_accuracy is not None`: `0.65 * predicted_card_retention + 0.35 * quiz_accuracy`
+    - Flashcards only (`quiz_accuracy is None`): `predicted_card_retention`
+    - Quizzes only (`predicted_card_retention is None`): `quiz_accuracy`
+    - Neither signal (`total_cards == 0` and `quiz_accuracy is None`): `0.0`
+  - `readiness_score = round(min(1.0, max(0.0, readiness_ratio)) * 100.0, 1)`
+  - Deterministic `urgency` (`Literal["on_track", "needs_focus", "urgent", "exam_passed"]`):
+    1. `"exam_passed"` if `is_overdue`
+    2. `"urgent"` if `days_remaining <= 3` and (`readiness_score < exam_goal.target_readiness * 100.0` or `due_now_cards > 0`)
+    3. `"on_track"` if `readiness_score >= exam_goal.target_readiness * 100.0` and `due_now_cards == 0`
+    4. `"needs_focus"` otherwise.
+- **Daily study plan & document ranking (`DocumentStudyPriority`):**
+  - `effective_days = max(1, days_remaining)`
+  - Deduplicate `pending_card_ids` (union of `due_now_cards`, `due_before_exam_cards`, and `new_cards`) so each card counts at most once: `pending_cards = len(pending_card_ids)`.
+  - `recommended_cards_today = 0 if total_cards == 0 else min(total_cards, due_now_cards + math.ceil(max(0, pending_cards - due_now_cards) / effective_days))`
+  - `recommended_weak_questions_today = 0 if not weak_question_ids else min(len(weak_question_ids), 20, max(math.ceil(len(weak_question_ids) / effective_days), min(len(weak_question_ids), 5)))`
+  - Per-document `DocumentStudyPriority` (`document_id`, `filename`, `due_now_cards`, `pending_cards`, `weak_question_count`, `predicted_retention`, `priority_score`) sorted descending by `priority_score` (combining due backlog, weak question density, and retention gap `max(0.0, 1.0 - retention)` with `document_id` string tie-breaker).
+
+### F5.3 Committed API contracts (`backend/api/routes/planner.py` under `/api/planner`)
+Mount `planner_router` under `/api` in `backend/main.py` alongside existing routers (`:48-54`). Every write route commits via `commit_and_reassert_rls(session, current_user.clerk_user_id)` (`backend/core/database.py:91-106`), never bare `session.commit()`.
+- **`GET /api/planner/capabilities`:**
+  - Returns `PlannerCapabilitiesResponse(exam_planner_enabled: bool)` (`200`, `401`; never `409`).
+- **Flag & ownership enforcement across all routes below:**
+  - `409 Conflict` when `not settings.exam_planner_enabled` (evaluated before DB writes), `401` when unauthenticated, `404` when `study_set_id`, `document_id`, or `exam_id` is absent or not owned by `current_user.clerk_user_id`, and `422` on invalid bounds/enums/empty titles.
+- **Study Sets CRUD & document membership:**
+  - `GET /api/planner/study-sets` -> `list[StudySetResponse]` (`id`, `title`, `description`, `document_ids`, `document_count`, `created_at`, `updated_at`; `200`, `401`, `409`)
+  - `POST /api/planner/study-sets` (`201`) -> `StudySetResponse` (request: `title: 1..160` non-empty trimmed, optional `description`, optional `document_ids: list[uuid.UUID]` verifying ownership of every attached document with `404` on unowned/missing; `201`, `401`, `404`, `409`, `422`)
+  - `GET /api/planner/study-sets/{study_set_id}` -> `StudySetDetailResponse` (`200`, `401`, `404`, `409`)
+  - `PUT /api/planner/study-sets/{study_set_id}` -> `StudySetResponse` (`200`, `401`, `404`, `409`, `422`)
+  - `DELETE /api/planner/study-sets/{study_set_id}` -> `204 No Content` (`204`, `401`, `404`, `409`)
+  - `POST /api/planner/study-sets/{study_set_id}/documents` (`201`, `{ document_id: uuid.UUID }`) -> `StudySetResponse` (verifies ownership of both `study_set` and `document`; `404` if either missing/unowned; `409 Conflict` if already attached)
+  - `DELETE /api/planner/study-sets/{study_set_id}/documents/{document_id}` -> `204 No Content` (`204`, `401`, `404`, `409`)
+- **Exam Goals CRUD:**
+  - `GET /api/planner/exams` (optional `status_filter: Literal["active", "completed", "archived", "all"] = "all"`) -> `list[ExamGoalResponse]` (`200`, `401`, `409`, `422`)
+  - `POST /api/planner/exams` (`201`) -> `ExamGoalResponse` (request: `study_set_id`, `title: 1..160`, `exam_date`, `target_readiness: 0.50..0.99 = 0.85`, `daily_study_minutes: 5..480 | None = None`, `status: Literal["active", "completed", "archived"] = "active"`; verifies `study_set_id` ownership -> `404` if unowned/missing; `201`, `401`, `404`, `409`, `422`)
+  - `GET /api/planner/exams/{exam_id}` -> `ExamGoalResponse` (`200`, `401`, `404`, `409`)
+  - `PUT /api/planner/exams/{exam_id}` -> `ExamGoalResponse` (if updating `study_set_id`, verifies ownership; `200`, `401`, `404`, `409`, `422`)
+  - `DELETE /api/planner/exams/{exam_id}` -> `204 No Content` (`204`, `401`, `404`, `409`)
+- **Study Plan & Exam-Scoped Practice:**
+  - `GET /api/planner/exams/{exam_id}/plan` -> `ExamStudyPlanResponse` (returns `exam`, `readiness_score`, `urgency`, `days_remaining`, `is_overdue`, `total_cards`, `due_now_cards`, `due_before_exam_cards`, `new_cards`, `predicted_card_retention`, `quiz_accuracy`, `weak_question_count`, `recommended_cards_today`, `recommended_weak_questions_today`, and `documents: list[DocumentStudyPriority]`; strictly read-only; `200`, `401`, `404`, `409`)
+  - `GET /api/planner/exams/{exam_id}/due-flashcards` (`limit: int = Query(default=50, ge=1, le=200)`) -> `list[FlashcardResponse]` (reusing `to_flashcard_response` for F4 FSRS metadata compatibility, scoped to the exam's `study_set_documents` where `next_review_date <= now_utc`, ordered `next_review_date ASC, order_index ASC`; `200`, `401`, `404`, `409`, `422`)
+  - `GET /api/planner/exams/{exam_id}/weak-quiz` (`limit: int = Query(default=10, ge=1, le=20)`) -> `list[QuizQuestionResponse]` (scoped to the exam's `study_set_documents`, prioritizing deduplicated `incorrect_question_ids` first and backfilling cleanly from set document quizzes up to `limit`; `200`, `401`, `404`, `409`, `422`)
+  - `GET /api/planner/overview` -> `PlannerOverviewResponse` (active exam plans ordered by `urgency` priority and ascending `exam_date`; `200`, `401`, `409`)
+
+### F5.4 Frontend (`frontend/app/(app)/dashboard/study-sets/page.tsx` & optional `/dashboard` widget)
+- **Types & API clients (`frontend/lib/types.ts`, `frontend/lib/api/planner.ts`, `frontend/lib/server-api.ts`):**
+  - Add strict runtime-validated response parsers for `PlannerCapabilities`, `StudySet`, `ExamGoal`, `ExamStudyPlan`, and `PlannerOverview` with bearer auth and `AbortSignal` support, gating UI fetches cleanly on `GET /api/planner/capabilities` (`exam_planner_enabled`).
+- **`/dashboard/study-sets` (`frontend/app/(app)/dashboard/study-sets/page.tsx:1-11`):**
+  - When `exam_planner_enabled` is `true`, render the **Study Sets & Exam Planner** workspace (create/edit/delete study sets, attach/detach owned documents, create/edit/archive exam goals with exam date and target readiness, inspect per-exam readiness bar, `urgency` badge, daily `recommended_cards_today` / `recommended_weak_questions_today` targets, per-document priority list, and direct actions to launch exam-scoped flashcard review or weak-topic quiz practice) while keeping the existing per-document `DocumentLearningCard` grid intact underneath/beside it.
+  - When `exam_planner_enabled` is `false`, preserve exact current `/dashboard/study-sets` rendering with zero broken planner calls.
+- **Optional `/dashboard` (`frontend/app/(app)/dashboard/page.tsx:1-14`):**
+  - Compact active-exam readiness summary widget displayed when `exam_planner_enabled` is `true` and at least one `active` exam exists, linking into `/dashboard/study-sets`.
+- **Visual & accessibility standards (`docs/GUARDRAILS.md:42-52` §6):** Use purposeful status/category color accents (`on_track` green, `needs_focus` amber/orange, `urgent` red, flashcards purple/indigo), strong light/dark contrast, `shadcn/ui` + Tailwind utilities, full keyboard navigation + focus management, and zero `dangerouslySetInnerHTML`.
+
+### Implementation plan (PR breakdown)
+1. **PR-F5.1a (Tier 2, schema-migration + new-table grant path):** Alembic migration (`down_revision = "20261210_0001"`), `backend/models/tables.py`, all 5 `RUNTIME_TABLES` lists (`15 -> 18`), `EXAM_PLANNER_ENABLED=false` flag (`backend/core/config.py`, `backend/.env.example`), schema/constraint unit tests, and host-Docker live RLS CRUD + dual-ownership tests covering `study_sets`, `study_set_documents`, and `exam_goals` under `app_role` — zero runtime behavior change.
+2. **PR-F5.1b (Tier 2):** Pure-Python `backend/services/exam_planner.py`, `/api/planner/*` router (`backend/api/routes/planner.py`, mounted in `backend/main.py`) with `commit_and_reassert_rls` and `409`/`404`/`422` guards, and comprehensive unit/API tests (`backend/test_exam_planner.py`) — `EXAM_PLANNER_ENABLED` stays `false`.
+3. **PR-F5.2 (Tier 1 if frontend-only):** Capability-gated frontend Study Sets & Exam Planner UI (`frontend/lib/types.ts`, `frontend/lib/api/planner.ts`, `frontend/lib/server-api.ts`, `/dashboard/study-sets`, optional `/dashboard` widget) + `tsc`/`lint`/`build` + responsive/keyboard QA before flipping `EXAM_PLANNER_ENABLED=true`.
+4. **PR-F5.3 (Tier 0 docs):** Sync `docs/architecture.md`, `docs/tasks.md`, `docs/roadmap.md`, and `docs/cicd.md` (`18` runtime tables grant block).
+
+### Tests, deploy order, risk tier, and unverified items
+- **Backend & offline checks (WSL `.venv/bin/python`):** full `unittest` suite (including `backend/test_exam_planner.py` covering readiness/urgency formulas for FSRS vs SM-2 fallback, empty/cards-only/quiz-only edge cases, `overdue` vs `urgent` vs `on_track` vs `needs_focus`, daily card/weak-quiz allocation, Study Sets + Exam Goals CRUD, `409` flag-off / duplicate-attachment guards, `404` cross-tenant ownership checks on set attach & exam target, `422` constraint validation, scoped `due-flashcards` and `weak-quiz` routes, and read-only `plan`/`overview` guarantees), `scripts/tests/test_runtime_tables_sync.py` (`18` tables across all 5 lists), offline `backend/eval/` pytest (`-k "not rls"`), and `backend/eval/run_c6.py --integrity-only`.
+- **Migration & live RLS (human-run host Docker in PR-F5.1a / PR-F5.1b):** `scripts/run_local_rls_tests.py` (with `commit.txt` SHA provenance) proving direct `clerk_user_id` RLS on `study_sets` / `exam_goals`, dual-ownership 1-hop `USING`/`WITH CHECK` enforcement on `study_set_documents` and `exam_goals.study_set_id` under `app_role`, plus Alembic `upgrade head -> downgrade 20261210_0001 -> upgrade head` and zero-sequence verification.
+- **Frontend (PR-F5.2):** `npx --no-install tsc --noEmit`, `npm run lint`, `npm run build` (CI placeholder Clerk env vars), plus keyboard-only and responsive QA (`1440 / 1024 / 768 / 390 px`).
+- **Live Gemini evals:** Not applicable (F5 makes zero LLM/prompt changes).
+- **Deploy order (schema-migration + new-table grant path):**
+  1. Run `alembic upgrade head` under `MIGRATION_DATABASE_URL`.
+  2. Grant `SELECT, INSERT, UPDATE, DELETE` on `public.study_sets`, `public.study_set_documents`, and `public.exam_goals` to `app_user` via `scripts/runtime_database_transition.py` and verify via `scripts/check_runtime_database.py` (mandatory before app traffic because Alembic does not issue `GRANT`).
+  3. Deploy `backend` + `worker` (same immutable digest) with `EXAM_PLANNER_ENABLED=false`.
+  4. Deploy PR-F5.2 frontend, verify capability gating, and enable `EXAM_PLANNER_ENABLED=true` after QA.
+- **Risk tier:** **Tier 2** for PR-F5.1a and PR-F5.1b (schema-migration + new-table grant path touching `backend/alembic/**`, `backend/models/tables.py`, `backend/core/config.py`, `RUNTIME_TABLES`, dual-ownership RLS, and new planner APIs); **Tier 1** for frontend-only PR-F5.2; **Tier 0** for docs-only PR-F5.3.
+- **Unverified on `origin/main` @ `d8d09f7` (to verify during implementation):**
+  - Live host-Docker execution of the new `study_set_documents` dual-ownership `EXISTS (...) AND EXISTS (...)` policy and `exam_goals` foreign-set `WITH CHECK` policy under `app_role`.
+  - Real-study-load tuning of the SM-2 fallback bounds (`0.55..0.98`) and daily `recommended_cards_today` pacing under mixed backlog sizes (`PR-F5.1b` / pre-enable QA).
