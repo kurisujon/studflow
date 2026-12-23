@@ -1298,3 +1298,41 @@ When a future agent completes a meaningful feature, they should update this file
 
 **What to do next:**
 - Implement PR-0 (local `docker-compose.test.yml`, `app_role` init script, `docs/cicd.md` one-command run, and local RLS suite verification), then pause for review before starting F1.1.
+
+---
+
+### Update: 2026-12-23 — Phase F (F1–F4), PR-M1 Model Pin & Governance Sync
+
+**What Changed:**
+- **Prerequisite & Platform Foundations:**
+  - Added the local PostgreSQL 16 + `pgvector` test harness (`docker-compose.test.yml`, `deploy/postgres-test/01-init-app-role.sql`, `scripts/run_local_rls_tests.py`, and `scripts/tests/test_runtime_tables_sync.py`), plus **PR-M1** (`31ad6b2`: pinned default `GEMINI_MODEL=gemini-3.5-flash-lite`, fallback chain deduplication to `gemini-3.1-flash-lite`, and eval CLI flags) and Nexora team governance sync (`PR #30`, `65fe5e7`: `docs/agents.md` single source of truth, Test Matrix boundaries, and Carbon quota policy).
+- **F1 (Prompt-Injection Hardening — Complete on `main`):**
+  - **F1.1 (`PR #25`):** Added `system_instruction` support to `_generate_structured` and `_generate_with_search` in `backend/services/llm_provider.py`, split all prompt call sites in `backend/services/ai_service.py`, and verified zero regression against `c3_baseline_v2` via `backend/eval/run_c6.py`.
+  - **F1.2 (`PR #26`):** Added unified `sanitize_model_text` in `backend/services/domain_validation.py` across all chat paths/fields and non-chat validators (`validate_summary`, `validate_flashcards`, `validate_quiz`, `validate_selection_explanation`), fixing `_MARKDOWN_LINK_RE` image handling, scheme blocking, and chat-only bare URL stripping (`backend/test_output_sanitizer.py`).
+  - **F1.3 (`PR #27`):** Added offline prompt-injection & sanitizer eval tests (`backend/eval/test_prompt_injection.py`) and separate live canary injection runner (`backend/eval/run_injection.py`) without altering `c1-v1` or `c3_baseline_v2`.
+- **F2 (Citation Source Passage Drawer — `F2-A` Backend & `F2-B` UI Merged on `main`, Pre-Deploy):**
+  - Added `20261120_0001_add_citation_quote_fields.py`, `backend/services/quote_matching.py` (`match_quote_in_chunk`), `GET /api/ai/citations/{citation_id}/passage`, `backend/test_citation_passage.py`, live RLS tests, and frontend `SafeMessageContent.tsx`, `AIConversationSources.tsx`, and `SourcePassageDrawer.tsx`.
+  - **Verified incomplete/not run:** `RawCitationEvaluation` (`backend/services/ai_service.py`) and `_build_citation_payloads` (`backend/services/ai_chat.py`) do not yet emit or populate `supporting_quote` automatically (F2.1b); the quote verbatim rate eval metric and F2-B interactive browser QA are `NOT RUN`.
+- **F3 (Socratic Tutor Mode — Merged on `main` Behind `TUTOR_MODE_ENABLED=false`, Pre-Deploy):**
+  - **F3.1a:** Added `20261201_0001_add_tutor_mode_fields_to_ai_messages.py` (`interaction_mode`, `tutor_metadata`), `TUTOR_MODE_ENABLED=false` flag, `GET /api/ai/capabilities` (`tutor_mode_enabled`), and persistence plumbing.
+  - **F3.1b (`PR #31`):** Added `TutorTurnAnswer`, `system_instruction` tutor prompts, `validate_tutor_answer`, deterministic `MAX_HINTS=3` state machine in `backend/services/ai_chat.py`, `409`/`422` route guards, `backend/test_tutor_mode.py`, and offline eval security tests in `backend/eval/test_tutor_mode_eval.py`.
+  - **F3.2 (`PR #32`):** Added capability-gated Explain/Tutor header toggle, Document-mode lock indicator, Tutor/assessment badges, disabled `"Save as flashcard"` on `probe` turns, and action chips (`AIStudyAssistantPanel.tsx`, `AIConversationMessage.tsx`, `frontend/types/ai-chat.ts`, `frontend/lib/api/ai-chat.ts`, `frontend/app/globals.css`). Interactive browser QA and the human-authorized live tutor spot-check are `NOT RUN`.
+- **F4 (FSRS-6 Scheduling & Review Log — Merged on `main` Behind `FSRS_SHADOW_ENABLED=false` & `FSRS_ENABLED=false`, Pre-Deploy):**
+  - **F4.1a (`PR #28`):** Added `20261210_0001_add_fsrs_schema_and_flashcard_reviews.py` creating `flashcard_reviews` with 1-hop `documents` RLS, additive columns on `flashcards` and `user_preferences`, all 5 synced `RUNTIME_TABLES` lists (15 tables), and `commit_and_reassert_rls` parity in `backend/services/study_service.py`.
+  - **F4.1b (`PR #33`):** Implemented pure-Python FSRS-6 scheduler pinned to `open-spaced-repetition/py-fsrs` `v6.3.4` (`cb8b14e5157d14e7f8e448be2e5cbb933197ff6c`) in `backend/services/fsrs.py`, 3-mode `review_flashcard` + shadow logging, `GET /api/study/flashcards/{id}/preview`, `GET /api/study/flashcards/{id}/reviews`, `apply_daily_goal` on `/due`, `/api/user/preferences` `409`/`422` guards + `fsrs_available`, and `backend/test_fsrs.py` (`13` golden-vector/API tests passing offline on in-memory SQLite).
+  - **F4.2 (`PR #34`):** Updated `frontend/components/settings-form.tsx` (capability-gated SM-2/FSRS-6 selector + retention slider), `frontend/components/study/DailyReviewHub.tsx` (`All due` / `Daily goal` filter, review duration tracking, interval previews), `frontend/app/(app)/dashboard/review/page.tsx`, `frontend/lib/api/flashcards.ts`, `frontend/lib/server-api.ts`, `frontend/app/actions/study.ts`, and `frontend/lib/types.ts`. Interactive browser QA is `NOT RUN`.
+- **Docs Sync:** Updated `docs/tasks.md`, `docs/roadmap.md`, `docs/architecture.md`, and fixed `docs/cicd.md` (`15` tables in illustrative `GRANT` SQL).
+- *Deployment & validation status:* Offline `unittest`, offline `eval/` `pytest`, `C6` integrity checks, and frontend `tsc`/`lint`/`build` passed on the merged PRs (`main` @ `f8e1f12`). Production has **not** yet executed the Phase F schema migrations (`20261120_0001` → `20261201_0001` → `20261210_0001`), `public.flashcard_reviews` runtime grants for `app_user`, or Phase F backend/worker/frontend deploys.
+
+**Contracts Changed:**
+- **Migrations / Database:** `20261120_0001` (`ai_message_citations` quote columns + check constraints), `20261201_0001` (`ai_messages` `interaction_mode` + `tutor_metadata`), and `20261210_0001` (`flashcard_reviews` table + 1-hop RLS, `flashcards.fsrs_*` columns, `user_preferences.scheduler_algorithm` / `desired_retention`); `RUNTIME_TABLES` expanded from 14 to 15 tables.
+- **API:** Added `GET /api/ai/citations/{citation_id}/passage`, `tutor_mode_enabled` on `GET /api/ai/capabilities`, optional `interaction_mode`/`tutor_action`/`tutor_metadata` on `/api/ai/conversations/*`, `GET /api/study/flashcards/{id}/preview`, `GET /api/study/flashcards/{id}/reviews`, `apply_daily_goal` on `GET /api/study/flashcards/due`, optional `review_duration_ms` & additive FSRS fields on `FlashcardResponse`, and `scheduler_algorithm`/`desired_retention`/`fsrs_available` (`409` when disabled) on `/api/user/preferences`.
+- **Environment:** `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite` (fallback `gemini-3.1-flash-lite`); added default-off flags `TUTOR_MODE_ENABLED=false`, `FSRS_SHADOW_ENABLED=false`, `FSRS_ENABLED=false` (with `Settings` startup validation requiring `FSRS_SHADOW_ENABLED=true` when `FSRS_ENABLED=true`).
+
+**Docs Stale:**
+- No. `docs/tasks.md`, `docs/roadmap.md`, `docs/architecture.md`, and `docs/cicd.md` are synchronized with verified code on `main` (`f8e1f12`). (`docs/phase-f-spec.md` §F5 stays an outline until F5 planning begins.)
+
+**What to do next:**
+- Complete remaining pre-rollout verification: interactive browser spot-checks (F2-B passage drawer, F3 Tutor UI, F4 FSRS settings/review queue), F2.1b `supporting_quote` extraction + quote verbatim rate eval metric (if included before F2 sign-off), and human-authorized live Tutor spot-check before enabling `TUTOR_MODE_ENABLED=true`.
+- Deploy Phase F via the schema-migration + new-table grant path (`alembic upgrade head` through `20261210_0001`, grant CRUD on `public.flashcard_reviews` to `app_user`, deploy matching `backend`/`worker`/`frontend` images with flags off, then roll out `FSRS_SHADOW_ENABLED=true`, `TUTOR_MODE_ENABLED=true`, and `FSRS_ENABLED=true` in stages).
+- Decide optional `PR-F4.1c` (`flashcard_reviews` dates in `get_user_stats` 7-day streaks) and author the verified F5 Exam Planner spec in `docs/phase-f-spec.md`.
