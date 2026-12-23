@@ -21,7 +21,14 @@ from core.auth import CurrentUser, get_current_user
 from core.config import settings
 from core.database import get_session
 from main import app
-from models.tables import Document, DocumentStatus, Flashcard, FlashcardReview, UserPreferences
+from models.tables import (
+    Document,
+    DocumentStatus,
+    Flashcard,
+    FlashcardReview,
+    QuizAttempt,
+    UserPreferences,
+)
 from services.fsrs import (
     DEFAULT_FSRS6_PARAMETERS,
     PY_FSRS_REFERENCE_COMMIT_SHA,
@@ -690,6 +697,212 @@ class FSRSStudyAndPreferencesAPITests(unittest.TestCase):
             self.assertEqual(enabled_json["scheduler_algorithm"], "fsrs")
             self.assertAlmostEqual(enabled_json["desired_retention"], 0.94)
             self.assertEqual(enabled_json["daily_review_goal"], 35)
+
+
+class UserStatsReviewStreakTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        SQLModel.metadata.create_all(
+            self.engine,
+            tables=[
+                Document.__table__,
+                Flashcard.__table__,
+                QuizAttempt.__table__,
+                FlashcardReview.__table__,
+            ],
+        )
+        self.owner = "user_streak_owner"
+        self.other = "user_streak_other"
+        self.owner_doc_id = uuid.uuid4()
+        self.other_doc_id = uuid.uuid4()
+        self.owner_card_id = uuid.uuid4()
+        self.other_card_id = uuid.uuid4()
+
+        with Session(self.engine) as session:
+            session.add(
+                Document(
+                    id=self.owner_doc_id,
+                    clerk_user_id=self.owner,
+                    filename="owner.pdf",
+                    file_url="uploads/owner.pdf",
+                    status=DocumentStatus.COMPLETED,
+                )
+            )
+            session.add(
+                Document(
+                    id=self.other_doc_id,
+                    clerk_user_id=self.other,
+                    filename="other.pdf",
+                    file_url="uploads/other.pdf",
+                    status=DocumentStatus.COMPLETED,
+                )
+            )
+            session.add(
+                Flashcard(
+                    id=self.owner_card_id,
+                    document_id=self.owner_doc_id,
+                    front="Owner Q",
+                    back="Owner A",
+                    order_index=0,
+                )
+            )
+            session.add(
+                Flashcard(
+                    id=self.other_card_id,
+                    document_id=self.other_doc_id,
+                    front="Other Q",
+                    back="Other A",
+                    order_index=0,
+                )
+            )
+            session.commit()
+
+    def tearDown(self) -> None:
+        app.dependency_overrides.clear()
+
+    def _override_deps(self, clerk_user_id: str) -> None:
+        def _session_dep():
+            with Session(self.engine) as session:
+                yield session
+
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+            clerk_user_id=clerk_user_id,
+            email=f"{clerk_user_id}@example.com",
+        )
+        app.dependency_overrides[get_session] = _session_dep
+
+    def _make_review(
+        self,
+        *,
+        flashcard_id: uuid.UUID,
+        document_id: uuid.UUID,
+        reviewed_at: datetime,
+    ) -> FlashcardReview:
+        return FlashcardReview(
+            flashcard_id=flashcard_id,
+            document_id=document_id,
+            rating="good",
+            scheduler_used="sm2",
+            reviewed_at=reviewed_at,
+            elapsed_days=0.0,
+            scheduled_days=1,
+            state_before="new",
+            state_after="review",
+        )
+
+    def test_shadow_disabled_ignores_flashcard_reviews(self) -> None:
+        now = datetime.now(timezone.utc)
+        today_start = datetime(now.year, now.month, now.day, 12, 0, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            session.add(
+                QuizAttempt(
+                    document_id=self.owner_doc_id,
+                    score=4,
+                    total_questions=5,
+                    created_at=today_start,
+                )
+            )
+            # Yesterday had only a flashcard review
+            session.add(
+                self._make_review(
+                    flashcard_id=self.owner_card_id,
+                    document_id=self.owner_doc_id,
+                    reviewed_at=today_start - timedelta(days=1),
+                )
+            )
+            session.commit()
+
+        self._override_deps(self.owner)
+        client = TestClient(app)
+        with patch.object(settings, "fsrs_shadow_enabled", False):
+            resp = client.get("/api/user/stats")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["streak_days"], 1)
+        self.assertEqual(body["streak_activity"], [False, False, False, False, False, False, True])
+
+    def test_shadow_enabled_merges_reviews_quizzes_window_and_tenant_isolation(self) -> None:
+        now = datetime.now(timezone.utc)
+        today_mid = datetime(now.year, now.month, now.day, 12, 0, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            # Today (offset 0): both QuizAttempt and 2 FlashcardReviews -> counts once
+            session.add(
+                QuizAttempt(
+                    document_id=self.owner_doc_id,
+                    score=5,
+                    total_questions=5,
+                    created_at=today_mid,
+                )
+            )
+            session.add(
+                self._make_review(
+                    flashcard_id=self.owner_card_id,
+                    document_id=self.owner_doc_id,
+                    reviewed_at=today_mid - timedelta(hours=2),
+                )
+            )
+            session.add(
+                self._make_review(
+                    flashcard_id=self.owner_card_id,
+                    document_id=self.owner_doc_id,
+                    reviewed_at=today_mid + timedelta(hours=2),
+                )
+            )
+            # Yesterday (offset 1): flashcard-review-only day
+            session.add(
+                self._make_review(
+                    flashcard_id=self.owner_card_id,
+                    document_id=self.owner_doc_id,
+                    reviewed_at=today_mid - timedelta(days=1),
+                )
+            )
+            # 2 days ago (offset 2): another flashcard-review-only day
+            session.add(
+                self._make_review(
+                    flashcard_id=self.owner_card_id,
+                    document_id=self.owner_doc_id,
+                    reviewed_at=today_mid - timedelta(days=2),
+                )
+            )
+            # 5 days ago (offset 5, non-contiguous activity inside 7-day window)
+            session.add(
+                self._make_review(
+                    flashcard_id=self.owner_card_id,
+                    document_id=self.owner_doc_id,
+                    reviewed_at=today_mid - timedelta(days=5),
+                )
+            )
+            # 7 days ago (outside 7-day window) -> ignored
+            session.add(
+                self._make_review(
+                    flashcard_id=self.owner_card_id,
+                    document_id=self.owner_doc_id,
+                    reviewed_at=today_mid - timedelta(days=7),
+                )
+            )
+            # Other tenant review 3 days ago -> must never leak into owner streak
+            session.add(
+                self._make_review(
+                    flashcard_id=self.other_card_id,
+                    document_id=self.other_doc_id,
+                    reviewed_at=today_mid - timedelta(days=3),
+                )
+            )
+            session.commit()
+
+        self._override_deps(self.owner)
+        client = TestClient(app)
+        with patch.object(settings, "fsrs_shadow_enabled", True):
+            resp = client.get("/api/user/stats")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        # Days -6..0: [-6: False, -5: True, -4: False, -3: False (other tenant!), -2: True, -1: True, 0: True]
+        self.assertEqual(body["streak_activity"], [False, True, False, False, True, True, True])
+        self.assertEqual(body["streak_days"], 3)
 
 
 if __name__ == "__main__":
