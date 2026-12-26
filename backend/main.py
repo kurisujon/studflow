@@ -8,6 +8,7 @@ from api.routes.health import router as health_router
 from api.routes.admin import router as admin_router
 from api.routes.ai_chat import router as ai_chat_router
 from api.routes.documents import router as documents_router
+from api.routes.planner import router as planner_router
 from api.routes.study import router as study_router
 from api.routes.upload import router as upload_router
 from api.routes.user import router as user_router
@@ -49,6 +50,7 @@ app.include_router(health_router, prefix="/api")
 app.include_router(admin_router, prefix="/api")
 app.include_router(ai_chat_router, prefix="/api")
 app.include_router(documents_router, prefix="/api")
+app.include_router(planner_router, prefix="/api")
 app.include_router(study_router, prefix="/api")
 app.include_router(upload_router, prefix="/api")
 app.include_router(user_router, prefix="/api")
