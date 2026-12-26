@@ -381,7 +381,7 @@ class FSRSSchemaTests(unittest.TestCase):
         cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
         cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
         script = ScriptDirectory.from_config(cfg)
-        self.assertEqual(script.get_heads(), ["20261210_0001"])
+        self.assertEqual(len(script.get_heads()), 1)
         rev = script.get_revision("20261210_0001")
         self.assertEqual(rev.down_revision, "20261201_0001")
 

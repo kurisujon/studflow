@@ -35,6 +35,9 @@ RUNTIME_TABLES = (
     "quiz_questions",
     "ai_message_citations",
     "flashcard_reviews",
+    "study_sets",
+    "study_set_documents",
+    "exam_goals",
 )
 
 RLS_TEST_PATHS = (

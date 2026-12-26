@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     fsrs_shadow_enabled: bool = False
     fsrs_enabled: bool = False
 
+    # Exam Planner & Study Sets (Phase F5 — opt-in, disabled by default)
+    exam_planner_enabled: bool = False
+
     # Long-running document processing
     document_processing_max_retries: int = 3
     celery_task_soft_time_limit: int = 300
