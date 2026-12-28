@@ -1,6 +1,6 @@
 # Studflow Roadmap and Handoff
 
-Last updated: 2026-11-19
+Last updated: 2026-12-28
 
 ## Purpose
 
@@ -62,7 +62,7 @@ Current user-facing routes:
 - `/upload`: multi-format study material upload flow
 - `/dashboard`: overview
 - `/dashboard/docs`: My Library
-- `/dashboard/study-sets`: Study Sets
+- `/dashboard/study-sets`: Study Sets & Exam Planner (capability-gated via `EXAM_PLANNER_ENABLED`)
 - `/dashboard/assistant`: AI Study Assistant
 - `/dashboard/summaries`: Summaries & Notes
 - `/dashboard/flashcards`: Flashcards hub
@@ -89,7 +89,7 @@ Current frontend status:
 
 Current backend status:
 
-- FastAPI app boots from `backend/main.py` with routers mounted under `/api` (`health`, `admin`, `ai_chat`, `documents`, `study`, `upload`, `user`).
+- FastAPI app boots from `backend/main.py` with routers mounted under `/api` (`health`, `admin`, `ai_chat`, `documents`, `planner`, `study`, `upload`, `user`).
 - File upload endpoint exists at `POST /api/upload` supporting `.pdf`, `.docx`, `.pptx`, `.epub`, `.txt`, `.md`, `.csv`, `.rtf`, `.html`, and `.htm`.
 - Document endpoints exist for:
   - document list
@@ -139,6 +139,10 @@ Current emphasis in `docs/tasks.md`:
 - preserve the current upload, authentication, and document-only conversation contracts until an explicit later phase changes them
 
 ## Current Priority Workstream
+
+### Phase F — Trust & Study-Loop Depth (Implemented on `main` @ `7de67a8`, Pre-Deploy)
+
+All Phase F implementation PRs (`F1`–`F5`, including `F2.1b` `supporting_quote` extraction and `F4.1c` review streaks) are merged on `main` (`7de67a8`) behind default-off runtime flags (`TUTOR_MODE_ENABLED=false`, `FSRS_SHADOW_ENABLED=false`, `FSRS_ENABLED=false`, `EXAM_PLANNER_ENABLED=false`). Remaining work before production activation consists of interactive browser QA, unrun live quote/tutor checks, database migrations (`20261120_0001` → `20261223_0001`) + CRUD grants on the 18 `RUNTIME_TABLES`, and staged flag rollout.
 
 ### Phase E — Verified Web Grounding & Conversational Turns (Live in Production)
 
@@ -1336,3 +1340,28 @@ When a future agent completes a meaningful feature, they should update this file
 - Complete remaining pre-rollout verification: interactive browser spot-checks (F2-B passage drawer, F3 Tutor UI, F4 FSRS settings/review queue), F2.1b `supporting_quote` extraction + quote verbatim rate eval metric (if included before F2 sign-off), and human-authorized live Tutor spot-check before enabling `TUTOR_MODE_ENABLED=true`.
 - Deploy Phase F via the schema-migration + new-table grant path (`alembic upgrade head` through `20261210_0001`, grant CRUD on `public.flashcard_reviews` to `app_user`, deploy matching `backend`/`worker`/`frontend` images with flags off, then roll out `FSRS_SHADOW_ENABLED=true`, `TUTOR_MODE_ENABLED=true`, and `FSRS_ENABLED=true` in stages).
 - Decide optional `PR-F4.1c` (`flashcard_reviews` dates in `get_user_stats` 7-day streaks) and author the verified F5 Exam Planner spec in `docs/phase-f-spec.md`.
+
+### Update: 2026-12-28 — Phase F Implementation Complete on main (F2.1b, F4.1c, F5 Exam Planner), Pre-Deploy
+
+**What Changed:**
+- **F2.1b (`PR #36`, `e7e36dd`):** Added `supporting_quote` extraction for `SUPPORTED` document (`e_XX`) citations in `RawCitationEvaluation` / `CITATION_EVALUATION_PROMPT` (`backend/services/ai_service.py`, `backend/schemas/domain.py`, `backend/services/domain_validation.py`) and wired `match_quote_in_chunk` into `_build_citation_payloads` (`backend/services/ai_chat.py`) with offline coverage in `backend/test_citation_passage.py`.
+- **F4.1c (`PR #37`, `d8d09f7`):** Updated `get_user_stats` (`backend/api/routes/user.py`) to normalize `QuizAttempt.created_at` via `ensure_utc` and union `FlashcardReview.reviewed_at` UTC activity dates inside the 7-day window when `FSRS_SHADOW_ENABLED=true`, covered offline in `backend/test_fsrs.py`.
+- **F5 Exam Planner (`PR #38`–`#41`, `4dffb7c` → `7de67a8`):**
+  - **F5 Spec (`PR #38`, `4dffb7c`):** Replaced the `§F5` outline in `docs/phase-f-spec.md` with the code-verified Exam Planner specification.
+  - **F5.1a (`PR #39`, `7bd2104`):** Added `20261223_0001_add_exam_planner_tables_and_rls.py` creating `study_sets`, `study_set_documents`, and `exam_goals` (direct `clerk_user_id` RLS on `study_sets`, dual-ownership 1-hop RLS on `study_set_documents`, and direct + owned-`study_sets` RLS on `exam_goals`), expanded `RUNTIME_TABLES` (`15 -> 18`) across all 5 synced lists and `docs/cicd.md`, added `EXAM_PLANNER_ENABLED=false` (`backend/core/config.py`, `backend/.env.example`), and added `backend/test_exam_planner_schema.py` + `backend/eval/test_rls_integration.py` coverage.
+  - **F5.1b (`PR #40`, `ec20589`):** Implemented pure-Python deterministic planner engine (`backend/services/exam_planner.py`: `compute_exam_study_plan`, `project_card_retention`, weak-quiz aggregation, readiness/urgency scoring) and 17 `/api/planner/*` endpoints (`backend/api/routes/planner.py`, included in `backend/main.py`) with `409` disabled guard and offline unit/API tests (`backend/test_exam_planner.py`).
+  - **F5.2 (`PR #41`, `7de67a8`):** Implemented capability-gated Exam Planner UI (`frontend/components/planner/ExamPlannerWorkspace.tsx`, `ExamPracticePanel.tsx`, `PlannerOverviewWidget.tsx`, `frontend/app/(app)/dashboard/study-sets/page.tsx`, `frontend/app/(app)/dashboard/page.tsx`, `DashboardOverview.tsx`, `frontend/lib/api/planner.ts`, `frontend/lib/server-api.ts`, `frontend/lib/types.ts`).
+  - **F5.3:** Synchronized `docs/architecture.md`, `docs/tasks.md`, and `docs/roadmap.md` to verified `main` (`7de67a8`).
+- *Deployment & validation status:* Offline `unittest`, offline `eval/` `pytest`, `C6` integrity checks, and frontend `tsc`/`lint`/`build` passed on the merged PRs; **interactive browser QA (F2-B, F3, F4, F5), quote verbatim rate eval metric, live Gemini Tutor spot-check, and production migrations/grants/rollout remain `NOT RUN` / Pre-Deploy**.
+
+**Contracts Changed:**
+- **Migrations / Database:** `20261223_0001_add_exam_planner_tables_and_rls.py` (`study_sets`, `study_set_documents`, `exam_goals` with direct `clerk_user_id` RLS on `study_sets`, dual-ownership 1-hop RLS on `study_set_documents`, and direct + owned-`study_sets` RLS on `exam_goals`); `RUNTIME_TABLES` expanded from `15` to `18` tables.
+- **API:** Added 17 `/api/planner/*` routes (`GET /api/planner/capabilities`, Study Sets + document-attach/detach CRUD, Exam Goals CRUD, `/plan`, `/due-flashcards`, `/weak-quiz`, `/overview`; HTTP `409` when disabled); `POST /api/ai/conversations/{id}/messages` (`supporting_quote` extraction in `F2.1b`); `GET /api/user/stats` (`flashcard_reviews` UTC dates when `FSRS_SHADOW_ENABLED=true`).
+- **Environment:** Added `EXAM_PLANNER_ENABLED=false` (`backend/core/config.py`, `backend/.env.example`).
+
+**Docs Stale:**
+- No. `docs/architecture.md`, `docs/tasks.md`, `docs/roadmap.md`, `docs/phase-f-spec.md`, and `docs/cicd.md` (`18` `RUNTIME_TABLES`) are synchronized with verified `main` (`7de67a8`).
+
+**What to do next:**
+- Complete unrun pre-enable checks: quote verbatim rate eval metric (`F2`), live human-authorized Tutor spot-check (`F3`), and interactive browser QA for `F2-B`, `F3`, `F4`, and `F5` (`/dashboard/study-sets`, `/dashboard` overview widget).
+- Execute production rollout sequence: run `alembic upgrade head` through `20261223_0001`, grant CRUD on the 4 new Phase F tables (`flashcard_reviews`, `study_sets`, `study_set_documents`, `exam_goals`) to `app_user`, deploy matching `backend`/`worker`/`frontend` images with Phase F flags `false`, and enable flags in stages (`FSRS_SHADOW_ENABLED=true`, `TUTOR_MODE_ENABLED=true`, `FSRS_ENABLED=true`, `EXAM_PLANNER_ENABLED=true`).
