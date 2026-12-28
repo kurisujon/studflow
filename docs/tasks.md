@@ -392,7 +392,7 @@ Prerequisite: the V2.1.1 RLS runtime transition and the deployment of the Phase 
 
 - [ ] Clean up untracked local scratch scripts/logs in repository root before committing docs updates
 
-## Phase F: Trust & Study-Loop Depth (In Progress on `main` @ `f8e1f12` — see `docs/phase-f-spec.md`)
+## Phase F: Trust & Study-Loop Depth (Implemented on `main` @ `7de67a8`, Pre-Deploy — see `docs/phase-f-spec.md`)
 
 ### Prerequisite: Local RLS Test Environment
 - [x] Add `docker-compose.test.yml` (`pgvector/pgvector:pg16` with healthcheck) and `app_role` init script (`deploy/postgres-test/01-init-app-role.sql`) matching `pipeline.yml:135-152`
@@ -411,7 +411,7 @@ Prerequisite: the V2.1.1 RLS runtime transition and the deployment of the Phase 
 
 ### F2: Citation Source Passage Drawer (Schema-Migration Release Path; Backend `F2-A` & UI `F2-B` Merged, Pre-Deploy)
 - [x] F2.1a: Implement server-side quote matching and character offset calculation (`backend/services/quote_matching.py`, `match_quote_in_chunk`) against `DocumentChunk.content` (`F2-A`)
-- [ ] F2.1b: Add `supporting_quote` to `RawCitationEvaluation` (`evaluate_citations` in `backend/services/ai_service.py`) and wire quote extraction into `_build_citation_payloads` (`backend/services/ai_chat.py`) so generated document citations populate `quote` / `quote_start` / `quote_end` automatically
+- [x] F2.1b: Add `supporting_quote` to `RawCitationEvaluation` (`evaluate_citations` in `backend/services/ai_service.py`) and wire quote extraction into `_build_citation_payloads` (`backend/services/ai_chat.py`) so generated document citations populate `quote` / `quote_start` / `quote_end` automatically (`PR #36`)
 - [x] F2.2: Add Alembic migration `20261120_0001_add_citation_quote_fields.py` (`quote`, `quote_start`, `quote_end` + check constraints on `ai_message_citations`) and expose `AIMessageCitation.id` + quote fields in `CitationResponse`, `_citation_response`, and `AIChatCitation` (`F2-A`)
 - [x] F2.3: Add `GET /api/ai/citations/{citation_id}/passage` under `/api/ai` with `TenantSession` authz, `±1,200`-char context window, `stale` detection, and deleted-chunk `excerpt` fallback (`F2-A`)
 - [x] F2.4: Make `[n]` chips in `SafeMessageContent.tsx` and document entries in `AIConversationSources.tsx` open `SourcePassageDrawer.tsx` (keyboard accessible, Esc close, focus trap & return) (`F2-B`)
@@ -428,7 +428,13 @@ Prerequisite: the V2.1.1 RLS runtime transition and the deployment of the Phase 
 - [x] F4.1a: Add `flashcard_reviews` table + 1-hop RLS policy, additive FSRS columns on `flashcards` and `user_preferences` (`20261210_0001_add_fsrs_schema_and_flashcard_reviews.py`), all 5 synced `RUNTIME_TABLES` lists (15 tables), default-off flags with startup validation, and `commit_and_reassert_rls` parity in `backend/services/study_service.py` (`PR #28`)
 - [x] F4.1b: Implement pure-Python FSRS-6 engine pinned to `open-spaced-repetition/py-fsrs` `v6.3.4` (`cb8b14e5157d14e7f8e448be2e5cbb933197ff6c`) in `backend/services/fsrs.py`, 3-mode `review_flashcard` + shadow logging, `GET /api/study/flashcards/{id}/preview` and `/reviews`, `apply_daily_goal` queue cap on `/due`, `/api/user/preferences` `409`/`422` guards + `fsrs_available`, and golden-vector/API tests (`backend/test_fsrs.py`) (`PR #33`)
 - [x] F4.2: Implement capability-gated Spaced Repetition Scheduler settings (`SM-2` / `FSRS-6` + desired retention slider in `settings-form.tsx`), `All due / Daily goal` queue filter, review duration tracking, and interval preview hints in `DailyReviewHub.tsx` (`PR #34`)
-- [ ] F4 Follow-up & Staged Rollout: Decide optional `PR-F4.1c` (`flashcard_reviews` dates in `get_user_stats` 7-day streaks), complete interactive browser QA, execute schema-migration (`alembic upgrade head`) + `public.flashcard_reviews` CRUD grant to `app_user`, and roll out `FSRS_SHADOW_ENABLED=true` followed by `FSRS_ENABLED=true`
+- [x] F4.1c: Include `flashcard_reviews` UTC activity dates in `get_user_stats` 7-day streaks (`backend/api/routes/user.py`, gated behind `FSRS_SHADOW_ENABLED=true`) (`PR #37`)
+- [ ] F4 Follow-up & Staged Rollout: Complete interactive browser QA, execute schema-migration (`alembic upgrade head`) + `public.flashcard_reviews` CRUD grant to `app_user`, and roll out `FSRS_SHADOW_ENABLED=true` followed by `FSRS_ENABLED=true`
 
-### F5: Exam Planner (Upcoming)
-- [ ] F5: Exam planner (`study_sets` and exam/goal schema with RLS + grants, scheduler across due cards, weak quiz topics, and days remaining)
+### F5: Exam Planner (Implemented Behind `EXAM_PLANNER_ENABLED=false`, Pre-Deploy)
+- [x] F5 Spec: Author code-verified F5 Exam Planner specification in `docs/phase-f-spec.md` §F5 (`PR #38`)
+- [x] F5.1a: Add `study_sets`, `study_set_documents`, and `exam_goals` tables with direct + dual-ownership RLS policies (`20261223_0001_add_exam_planner_tables_and_rls.py`), expand `RUNTIME_TABLES` (`15 -> 18`) across all synced lists and `docs/cicd.md`, add `EXAM_PLANNER_ENABLED=false` flag, and add RLS/schema tests (`backend/test_exam_planner_schema.py`, `backend/eval/test_rls_integration.py`) (`PR #39`)
+- [x] F5.1b: Implement deterministic pure-Python exam planner engine (`backend/services/exam_planner.py`) and 17 `/api/planner/*` endpoints (`backend/api/routes/planner.py`, mounted in `backend/main.py`) with `409` disabled guard, ownership validation, and unit/API tests (`backend/test_exam_planner.py`) (`PR #40`)
+- [x] F5.2: Implement capability-gated Exam Planner UI (`frontend/components/planner/ExamPlannerWorkspace.tsx`, `ExamPracticePanel.tsx`, `PlannerOverviewWidget.tsx`, `frontend/app/(app)/dashboard/study-sets/page.tsx`, `DashboardOverview.tsx`, `frontend/lib/api/planner.ts`, `frontend/lib/server-api.ts`, `frontend/lib/types.ts`) (`PR #41`)
+- [x] F5.3: Synchronize Phase F documentation (`docs/architecture.md`, `docs/tasks.md`, `docs/roadmap.md`)
+- [ ] F5 Pre-Enable Gate: Complete interactive browser QA for `/dashboard/study-sets` and `/dashboard` overview widget, execute schema-migration (`alembic upgrade head` through `20261223_0001`) + CRUD grants for `study_sets`, `study_set_documents`, and `exam_goals` to `app_user`, deploy matching backend/worker/frontend images with flags off, and enable `EXAM_PLANNER_ENABLED=true` after verification
