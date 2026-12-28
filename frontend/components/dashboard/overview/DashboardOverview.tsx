@@ -11,13 +11,15 @@ import {
   UploadIcon,
 } from "@/components/home/icon-registry";
 import { PageContainer, PageHeader } from "@/components/dashboard/shared/PageHeader";
-import type { DocumentListItem, UserStats } from "@/lib/types";
+import { PlannerOverviewWidget } from "@/components/planner/PlannerOverviewWidget";
+import type { DocumentListItem, PlannerOverview, UserStats } from "@/lib/types";
 import { formatDate, getStreakDays, stripExtension } from "./utils";
 
 type DashboardOverviewProps = {
   documents: DocumentListItem[];
   stats: UserStats;
   dueCount: number;
+  plannerOverview?: PlannerOverview | null;
 };
 
 function statusCopy(document: DocumentListItem) {
@@ -26,7 +28,12 @@ function statusCopy(document: DocumentListItem) {
   return "Processing material";
 }
 
-export function DashboardOverview({ documents, stats, dueCount }: DashboardOverviewProps) {
+export function DashboardOverview({
+  documents,
+  stats,
+  dueCount,
+  plannerOverview = null,
+}: DashboardOverviewProps) {
   const completed = documents.filter((item) => item.status === "COMPLETED");
   const continueDocument = completed[0];
   const recentDocuments = documents.slice(0, 5);
@@ -125,6 +132,10 @@ export function DashboardOverview({ documents, stats, dueCount }: DashboardOverv
           </article>
         ))}
       </section>
+
+      {plannerOverview && plannerOverview.active_exams.length > 0 ? (
+        <PlannerOverviewWidget overview={plannerOverview} />
+      ) : null}
 
       <div className="grid gap-4 xl:grid-cols-12">
         <section className="xl:col-span-8" aria-labelledby="recent-materials-title">

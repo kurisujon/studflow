@@ -210,3 +210,108 @@ export type AdminUsersOverview = {
   invitations: PendingInvitation[];
   counts: AdminUserSummaryCounts;
 };
+
+export type ExamUrgency = "on_track" | "needs_focus" | "urgent" | "exam_passed";
+export type ExamStatus = "active" | "completed" | "archived";
+export type ExamStatusFilter = ExamStatus | "all";
+
+export type PlannerCapabilities = {
+  exam_planner_enabled: boolean;
+};
+
+export type StudySet = {
+  id: string;
+  title: string;
+  description: string | null;
+  document_ids: string[];
+  document_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type StudySetDocumentSummary = {
+  id: string;
+  filename: string;
+  status: DocumentProcessingStatus;
+  created_at: string;
+};
+
+export type ExamGoal = {
+  id: string;
+  study_set_id: string;
+  title: string;
+  exam_date: string;
+  target_readiness: number;
+  daily_study_minutes: number | null;
+  status: ExamStatus;
+  created_at: string;
+  updated_at: string;
+};
+
+export type StudySetDetail = StudySet & {
+  documents: StudySetDocumentSummary[];
+  exams: ExamGoal[];
+};
+
+export type DocumentStudyPriority = {
+  document_id: string;
+  filename: string;
+  due_now_cards: number;
+  pending_cards: number;
+  weak_question_count: number;
+  predicted_retention: number | null;
+  priority_score: number;
+};
+
+export type ExamStudyPlan = {
+  exam: ExamGoal;
+  study_set_title: string;
+  readiness_score: number;
+  urgency: ExamUrgency;
+  days_remaining: number;
+  is_overdue: boolean;
+  total_cards: number;
+  due_now_cards: number;
+  due_before_exam_cards: number;
+  new_cards: number;
+  predicted_card_retention: number | null;
+  quiz_accuracy: number | null;
+  weak_question_count: number;
+  recommended_cards_today: number;
+  recommended_weak_questions_today: number;
+  documents: DocumentStudyPriority[];
+};
+
+export type PlannerOverview = {
+  active_exams: ExamStudyPlan[];
+  total_active_exams: number;
+};
+
+export type CreateStudySetPayload = {
+  title: string;
+  description?: string | null;
+  document_ids?: string[];
+};
+
+export type UpdateStudySetPayload = {
+  title?: string;
+  description?: string | null;
+};
+
+export type CreateExamGoalPayload = {
+  study_set_id: string;
+  title: string;
+  exam_date: string;
+  target_readiness?: number;
+  daily_study_minutes?: number | null;
+  status?: ExamStatus;
+};
+
+export type UpdateExamGoalPayload = {
+  study_set_id?: string;
+  title?: string;
+  exam_date?: string;
+  target_readiness?: number;
+  daily_study_minutes?: number | null;
+  status?: ExamStatus;
+};

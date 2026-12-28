@@ -1,11 +1,22 @@
 import { cache } from "react";
 import { API_BASE_URL, readAPIErrorDetail } from "@/lib/api";
+import {
+  parseExamGoalList,
+  parsePlannerCapabilities,
+  parsePlannerOverview,
+  parseStudySetList,
+} from "@/lib/api/planner";
 import type {
   AdminUsersOverview,
   DocumentListItem,
+  ExamGoal,
+  ExamStatusFilter,
+  PlannerCapabilities,
+  PlannerOverview,
   StudyDocument,
   StudyFlashcard,
   StudyQuizQuestion,
+  StudySet,
   SummaryLibraryItem,
   UserAccessStatus,
   UserPreferences,
@@ -138,4 +149,58 @@ export function fetchUserAccessStatus(): Promise<UserAccessStatus> {
 
 export function fetchAdminUsersOverview(): Promise<AdminUsersOverview> {
   return fetchJSON<AdminUsersOverview>("/api/admin/users");
+}
+
+export const fetchPlannerCapabilities = cache(
+  async (): Promise<PlannerCapabilities> => {
+    const token = await getAuthToken();
+    const headers: HeadersInit = {};
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(`${API_BASE_URL}/api/planner/capabilities`, {
+      cache: "no-store",
+      headers,
+    });
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        redirect("/sign-in");
+      }
+      if (response.status === 403) {
+        redirect("/access-restricted");
+      }
+      if (response.status === 404) {
+        return { exam_planner_enabled: false };
+      }
+      const detail = await readAPIErrorDetail(response);
+      throw new Error(
+        `Request failed for /api/planner/capabilities: ${response.status} ${detail}`,
+      );
+    }
+
+    return parsePlannerCapabilities(await response.json());
+  },
+);
+
+export async function fetchStudySets(): Promise<StudySet[]> {
+  const raw = await fetchJSON<unknown>("/api/planner/study-sets");
+  return parseStudySetList(raw);
+}
+
+export async function fetchExamGoals(
+  statusFilter: ExamStatusFilter = "all",
+): Promise<ExamGoal[]> {
+  const suffix =
+    statusFilter && statusFilter !== "all"
+      ? `?status_filter=${encodeURIComponent(statusFilter)}`
+      : "";
+  const raw = await fetchJSON<unknown>(`/api/planner/exams${suffix}`);
+  return parseExamGoalList(raw);
+}
+
+export async function fetchPlannerOverview(): Promise<PlannerOverview> {
+  const raw = await fetchJSON<unknown>("/api/planner/overview");
+  return parsePlannerOverview(raw);
 }
