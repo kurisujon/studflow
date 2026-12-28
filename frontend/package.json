@@ -7,7 +7,9 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e:auth": "playwright test e2e/auth.setup.ts --headed",
+    "e2e:phase-f": "playwright test e2e/phase-f-qa.spec.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",
@@ -25,6 +27,7 @@
     "tw-animate-css": "^1.4.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.3",
