@@ -108,11 +108,21 @@ export function ExamPracticePanel({
   const hasRatedRef = useRef(false);
   const cardShownAtRef = useRef(0);
   const backButtonRef = useRef<HTMLButtonElement | null>(null);
+  const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onReviewCompleteRef = useRef(onReviewComplete);
 
   useEffect(() => {
     onReviewCompleteRef.current = onReviewComplete;
   }, [onReviewComplete]);
+
+  useEffect(() => {
+    return () => {
+      if (transitionTimerRef.current !== null) {
+        clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const activeCard = flashcards[0] ?? null;
   const activeCardId = activeCard?.id ?? null;
@@ -197,7 +207,11 @@ export function ExamPracticePanel({
         setIsChangingCard(true);
         setIsFlipped(false);
 
-        setTimeout(() => {
+        if (transitionTimerRef.current !== null) {
+          clearTimeout(transitionTimerRef.current);
+        }
+        transitionTimerRef.current = setTimeout(() => {
+          transitionTimerRef.current = null;
           setFlashcards((prev) => prev.slice(1));
           setPreview(null);
           setIsChangingCard(false);
@@ -235,7 +249,13 @@ export function ExamPracticePanel({
         return;
       }
 
-      if (mode !== "flashcards" || !activeCard || isReviewing || isChangingCard) {
+      if (
+        mode !== "flashcards" ||
+        !activeCard ||
+        isReviewing ||
+        isChangingCard ||
+        target?.closest("button, a")
+      ) {
         return;
       }
 
