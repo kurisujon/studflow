@@ -12,33 +12,15 @@ import json
 import os
 from pathlib import Path
 import sys
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 import uuid
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_ROOT = REPO_ROOT / "backend"
-if str(BACKEND_ROOT) not in sys.path:
-    sys.path.insert(0, str(BACKEND_ROOT))
 
-from sqlalchemy import create_engine, delete, text
-from sqlmodel import Session, select
-
-from models.tables import (
-    AIConversation,
-    AIMessage,
-    AIMessageCitation,
-    Document,
-    DocumentChunk,
-    DocumentStatus,
-    ExamGoal,
-    Flashcard,
-    Quiz,
-    QuizQuestion,
-    StudySet,
-    StudySetDocument,
-    Summary,
-    UserPreferences,
-)
+if TYPE_CHECKING:
+    from sqlmodel import Session
 
 QA_TAG = "[QA-Phase-F]"
 QA_DOC_TITLE = f"{QA_TAG} Cellular Respiration Notes"
@@ -98,6 +80,11 @@ def build_emoji_long_passage_fixture() -> EmojiPassageFixture:
     )
 
 
+def _ensure_backend_on_path() -> None:
+    if str(BACKEND_ROOT) not in sys.path:
+        sys.path.insert(0, str(BACKEND_ROOT))
+
+
 def resolve_clerk_user_id(session: Session, explicit_clerk_user_id: str | None) -> str:
     """Resolve an explicit Clerk user ID or verify a unique local tenant exists."""
     if explicit_clerk_user_id is not None:
@@ -105,6 +92,10 @@ def resolve_clerk_user_id(session: Session, explicit_clerk_user_id: str | None) 
         if not cleaned:
             raise ValueError("--clerk-user-id cannot be blank.")
         return cleaned
+
+    _ensure_backend_on_path()
+    from sqlmodel import select
+    from models.tables import Document, UserPreferences
 
     pref_ids = list(session.exec(select(UserPreferences.clerk_user_id)).all())
     candidates = {item.strip() for item in pref_ids if item and item.strip()}
@@ -132,6 +123,23 @@ def _deterministic_uuid(clerk_user_id: str, label: str) -> uuid.UUID:
 
 def build_qa_fixture_bundle(clerk_user_id: str, *, now: datetime | None = None) -> dict[str, object]:
     """Construct consistent SQLModel fixture records for Phase F QA."""
+    _ensure_backend_on_path()
+    from models.tables import (
+        AIConversation,
+        AIMessage,
+        AIMessageCitation,
+        Document,
+        DocumentChunk,
+        DocumentStatus,
+        ExamGoal,
+        Flashcard,
+        Quiz,
+        QuizQuestion,
+        StudySet,
+        StudySetDocument,
+        Summary,
+    )
+
     current = now or datetime.now(timezone.utc)
     passage = build_emoji_long_passage_fixture()
 
@@ -372,6 +380,25 @@ def seed_local_qa_fixtures(
     reset: bool = False,
 ) -> dict[str, object]:
     """Seed deterministic Phase F QA fixtures into a local PostgreSQL session."""
+    _ensure_backend_on_path()
+    from sqlalchemy import delete, text
+    from sqlmodel import select
+    from models.tables import (
+        AIConversation,
+        AIMessage,
+        AIMessageCitation,
+        Document,
+        DocumentChunk,
+        ExamGoal,
+        Flashcard,
+        Quiz,
+        QuizQuestion,
+        StudySet,
+        StudySetDocument,
+        Summary,
+        UserPreferences,
+    )
+
     resolved_uid = resolve_clerk_user_id(session, clerk_user_id)
     if session.get_bind().dialect.name == "postgresql":
         session.execute(
@@ -485,6 +512,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_backend_on_path()
+    from sqlalchemy import create_engine
+    from sqlmodel import Session
+
     args = parse_args(argv)
     local_url = validate_local_database_url(args.database_url)
     engine = create_engine(local_url, pool_pre_ping=True)
