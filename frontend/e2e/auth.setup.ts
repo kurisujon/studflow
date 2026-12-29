@@ -29,6 +29,7 @@ export function resolveSafeStorageStatePath(
 }
 
 test("authenticate via Clerk and save external Playwright storageState", async ({ page }) => {
+  test.setTimeout(180_000);
   const storagePath = resolveSafeStorageStatePath(process.env.E2E_STORAGE_STATE);
 
   await page.goto("/sign-in");

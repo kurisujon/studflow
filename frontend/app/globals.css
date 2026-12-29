@@ -521,9 +521,9 @@ textarea {
 
 .bento-utility,
 .bento-metric,
-.bento-activity { padding: 1.1rem; }
+.bento-activity { min-width: 0; padding: 1.1rem; }
 .bento-utility { display: flex; flex-direction: column; }
-.bento-metric { min-width: 0; transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast); }
+.bento-metric { transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast); }
 .bento-metric:hover { border-color: var(--theme-border); box-shadow: 0 16px 32px -26px color-mix(in srgb, var(--theme-shadow) 100%, transparent); transform: translateY(-1px); }
 .bento-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 12px; flex: none; }
 .bento-icon-hero { background: var(--theme-primary); color: var(--theme-on-primary); box-shadow: 0 10px 20px var(--theme-shadow); }
