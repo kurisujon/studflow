@@ -741,11 +741,11 @@ export function ExamPlannerWorkspace({
       aria-labelledby="exam-planner-heading"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-5 py-4 shadow-sm">
-        <div className="flex items-center gap-3">
-          <span className="inline-flex size-10 items-center justify-center rounded-xl bg-violet-500/15 text-violet-700 dark:text-violet-300">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-violet-700 dark:text-violet-300">
             <TargetIcon className="size-5" aria-hidden="true" />
           </span>
-          <div>
+          <div className="min-w-0">
             <h2
               id="exam-planner-heading"
               className="text-base font-bold tracking-tight text-foreground sm:text-lg"
@@ -790,11 +790,11 @@ export function ExamPlannerWorkspace({
               : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
           }`}
         >
-          <span>{feedback.text}</span>
+          <span className="min-w-0 break-words">{feedback.text}</span>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-xs font-semibold underline-offset-2 hover:underline"
+            className="shrink-0 text-xs font-semibold underline-offset-2 hover:underline"
           >
             Dismiss
           </button>
@@ -867,7 +867,7 @@ export function ExamPlannerWorkspace({
                   return (
                     <label
                       key={doc.id}
-                      className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+                      className="flex min-w-0 cursor-pointer items-center gap-2 text-xs text-foreground"
                     >
                       <input
                         type="checkbox"
@@ -1021,10 +1021,10 @@ export function ExamPlannerWorkspace({
 
       <div className="grid gap-6 xl:grid-cols-12">
         {/* Study Sets column */}
-        <div className="space-y-4 rounded-2xl border border-border bg-card p-5 shadow-sm xl:col-span-5">
+        <div className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-5 shadow-sm xl:col-span-5">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BookMarkedIcon className="size-4 text-violet-600 dark:text-violet-400" aria-hidden="true" />
+            <div className="flex min-w-0 items-center gap-2">
+              <BookMarkedIcon className="size-4 shrink-0 text-violet-600 dark:text-violet-400" aria-hidden="true" />
               <h3 className="text-sm font-bold text-foreground">
                 Study Sets ({studySets.length})
               </h3>
@@ -1058,7 +1058,7 @@ export function ExamPlannerWorkspace({
                           <p className="truncate text-sm font-semibold text-foreground">
                             {setItem.title}
                           </p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
+                          <p className="mt-0.5 break-words text-xs text-muted-foreground">
                             {setItem.document_count} document{setItem.document_count === 1 ? "" : "s"}
                             {setItem.description ? ` · ${setItem.description}` : ""}
                           </p>
@@ -1152,8 +1152,8 @@ export function ExamPlannerWorkspace({
               ) : null}
 
               {selectedSet ? (
-                <div className="space-y-3 border-t border-border pt-3">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <div className="min-w-0 space-y-3 border-t border-border pt-3">
+                  <p className="break-words text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                     Materials in {selectedSet.title}
                   </p>
 
@@ -1164,7 +1164,7 @@ export function ExamPlannerWorkspace({
                         return (
                           <li
                             key={docId}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-1.5 text-xs"
+                            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-1.5 text-xs"
                           >
                             <Link
                               href={`/dashboard/study/${docId}`}
@@ -1202,7 +1202,7 @@ export function ExamPlannerWorkspace({
                         id="attach-doc-select"
                         value={effectiveAttachDocId}
                         onChange={(e) => setAttachDocId(e.target.value)}
-                        className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+                        className="w-full min-w-0 max-w-full flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
                       >
                         {unattachedDocuments.map((doc) => (
                           <option key={doc.id} value={doc.id}>
@@ -1228,7 +1228,7 @@ export function ExamPlannerWorkspace({
         </div>
 
         {/* Exam Goals & Readiness column */}
-        <div className="space-y-4 rounded-2xl border border-border bg-card p-5 shadow-sm xl:col-span-7">
+        <div className="min-w-0 space-y-4 rounded-2xl border border-border bg-card p-5 shadow-sm xl:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-foreground">Exam Goals &amp; Readiness</h3>
             <div className="flex flex-wrap gap-1" role="tablist" aria-label="Filter exam goals by status">
@@ -1275,13 +1275,13 @@ export function ExamPlannerWorkspace({
                       key={goal.id}
                       type="button"
                       onClick={() => setSelectedExamId(goal.id)}
-                      className={`rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                      className={`min-w-0 max-w-full rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
                         selected
                           ? "border-[var(--theme-primary)] bg-[var(--theme-primary)]/10 text-foreground"
                           : "border-border bg-background hover:bg-muted/45 text-muted-foreground"
                       }`}
                     >
-                      <span className="block font-semibold text-foreground">
+                      <span className="block break-words font-semibold text-foreground">
                         {goal.title}
                       </span>
                       <span className="mt-0.5 block text-[11px]">
@@ -1293,11 +1293,11 @@ export function ExamPlannerWorkspace({
               </div>
 
               {activeSelectedExam ? (
-                <div className="space-y-4 rounded-2xl border border-border bg-background/70 p-4 sm:p-5">
+                <div className="min-w-0 space-y-4 rounded-2xl border border-border bg-background/70 p-4 sm:p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="text-base font-bold text-foreground">
+                        <h4 className="break-words text-base font-bold text-foreground">
                           {activeSelectedExam.title}
                         </h4>
                         {visiblePlan ? (
@@ -1308,7 +1308,7 @@ export function ExamPlannerWorkspace({
                           </span>
                         ) : null}
                       </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
+                      <p className="mt-1 break-words text-xs text-muted-foreground">
                         {visiblePlan
                           ? `${visiblePlan.study_set_title} · ${formatCountdown(visiblePlan.days_remaining, visiblePlan.is_overdue)} · `
                           : ""}
@@ -1524,7 +1524,7 @@ export function ExamPlannerWorkspace({
                       </div>
 
                       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                        <div className="rounded-xl border border-violet-500/25 bg-violet-500/5 p-3">
+                        <div className="min-w-0 rounded-xl border border-violet-500/25 bg-violet-500/5 p-3">
                           <p className="text-[11px] font-semibold text-violet-700 dark:text-violet-300">
                             Cards today
                           </p>
@@ -1535,7 +1535,7 @@ export function ExamPlannerWorkspace({
                             {visiblePlan.due_now_cards} due now
                           </p>
                         </div>
-                        <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3">
+                        <div className="min-w-0 rounded-xl border border-amber-500/25 bg-amber-500/5 p-3">
                           <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                             Weak quiz today
                           </p>
@@ -1546,7 +1546,7 @@ export function ExamPlannerWorkspace({
                             {visiblePlan.weak_question_count} weak total
                           </p>
                         </div>
-                        <div className="rounded-xl border border-border bg-card p-3">
+                        <div className="min-w-0 rounded-xl border border-border bg-card p-3">
                           <p className="text-[11px] font-semibold text-muted-foreground">
                             Card breakdown
                           </p>
@@ -1557,7 +1557,7 @@ export function ExamPlannerWorkspace({
                             {visiblePlan.due_before_exam_cards} upcoming · {visiblePlan.new_cards} new
                           </p>
                         </div>
-                        <div className="rounded-xl border border-border bg-card p-3">
+                        <div className="min-w-0 rounded-xl border border-border bg-card p-3">
                           <p className="text-[11px] font-semibold text-muted-foreground">
                             Signals
                           </p>
@@ -1607,12 +1607,12 @@ export function ExamPlannerWorkspace({
                           </p>
                           <ul className="space-y-1.5">
                             {visiblePlan.documents.map((doc) => (
-                              <li key={doc.document_id}>
+                              <li key={doc.document_id} className="min-w-0">
                                 <Link
                                   href={`/dashboard/study/${doc.document_id}`}
-                                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs transition-colors hover:bg-muted/50"
+                                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs transition-colors hover:bg-muted/50"
                                 >
-                                  <span className="flex min-w-0 items-center gap-2 font-semibold text-foreground">
+                                  <span className="flex min-w-0 max-w-full items-center gap-2 font-semibold text-foreground">
                                     <FileTextIcon className="size-3.5 shrink-0 text-orange-500" aria-hidden="true" />
                                     <span className="truncate">{doc.filename}</span>
                                   </span>

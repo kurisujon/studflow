@@ -184,7 +184,7 @@ test.describe("Phase F Flags ON end-to-end", () => {
           .first();
         await chip.click();
 
-        const dialog = page.getByRole("dialog");
+        const dialog = page.locator('[role="dialog"].source-passage-drawer');
         await expect(dialog).toBeVisible();
 
         const mark = dialog.locator("mark.source-passage-highlight");
@@ -212,7 +212,7 @@ test.describe("Phase F Flags ON end-to-end", () => {
         // Focus remains inside dialog on Tab and returns cleanly on Escape.
         await page.keyboard.press("Tab");
         const focusInside = await page.evaluate(() => {
-          const dialogNode = document.querySelector('[role="dialog"]');
+          const dialogNode = document.querySelector('[role="dialog"].source-passage-drawer');
           return Boolean(dialogNode && dialogNode.contains(document.activeElement));
         });
         expect(focusInside).toBe(true);
