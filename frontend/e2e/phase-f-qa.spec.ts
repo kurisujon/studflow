@@ -57,13 +57,38 @@ function trackRuntimeErrors(page: Page): ErrorTracker {
 }
 
 async function assertNoHorizontalOverflow(page: Page, label: string): Promise<void> {
-  const { scrollWidth, innerWidth } = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    innerWidth: window.innerWidth,
-  }));
+  const { scrollWidth, innerWidth, offenders } = await page.evaluate(() => {
+    const vw = window.innerWidth;
+    const sw = document.documentElement.scrollWidth;
+    const offending =
+      sw > vw + 1
+        ? Array.from(document.querySelectorAll("*"))
+            .map((el) => {
+              const rect = el.getBoundingClientRect();
+              return {
+                tagName: el.tagName,
+                className:
+                  typeof el.className === "string"
+                    ? el.className
+                    : (el.getAttribute("class") ?? ""),
+                right: Math.round(rect.right * 100) / 100,
+                width: rect.width,
+              };
+            })
+            .filter((item) => item.width > 0 && item.right > vw + 1)
+            .sort((a, b) => b.right - a.right)
+            .slice(0, 3)
+            .map(({ tagName, className, right }) => ({ tagName, className, right }))
+        : [];
+    return {
+      scrollWidth: sw,
+      innerWidth: vw,
+      offenders: offending,
+    };
+  });
   expect(
     scrollWidth,
-    `Horizontal overflow detected at ${label}: scrollWidth=${scrollWidth}, innerWidth=${innerWidth}`,
+    `Horizontal overflow detected at ${label}: scrollWidth=${scrollWidth}, innerWidth=${innerWidth}, offenders=${JSON.stringify(offenders)}`,
   ).toBeLessThanOrEqual(innerWidth + 1);
 }
 
@@ -199,7 +224,7 @@ test.describe("Phase F Flags ON end-to-end", () => {
         const modeGroup = page.getByRole("group", { name: "Interaction mode" });
         await expect(modeGroup).toBeVisible();
         await modeGroup.getByRole("button", { name: "Tutor" }).click();
-        await expect(page.getByText("Document only in Tutor mode")).toBeVisible();
+        await expect(page.getByText("Document only in Tutor mode", { exact: true })).toBeVisible();
         await captureScreenshot(page, `f3-tutor-mode-${vp.name}`);
 
         await expect(page.getByText("Tutor", { exact: true }).first()).toBeVisible();

@@ -97,7 +97,7 @@ export function DashboardOverview({
           )}
         </section>
 
-        <div className="grid gap-4 sm:grid-cols-2 xl:col-span-4 xl:grid-cols-1">
+        <div className="grid min-w-0 gap-4 sm:grid-cols-2 xl:col-span-4 xl:grid-cols-1">
           <section className="bento-utility min-h-[176px]" aria-labelledby="review-title">
             <div className="flex items-start justify-between gap-4">
               <span className="bento-icon bento-icon-review"><CalendarCheckIcon className="size-5" aria-hidden="true" /></span>
@@ -111,7 +111,7 @@ export function DashboardOverview({
           </section>
 
           <section className="bento-utility min-h-[176px]" aria-labelledby="quick-actions-title">
-            <div className="flex items-center justify-between gap-3"><div><h2 id="quick-actions-title" className="text-base font-bold tracking-tight text-foreground">Quick actions</h2><p className="mt-1 text-xs text-muted-foreground">Jump into a learning task.</p></div><SparklesIcon className="size-5 text-[var(--theme-primary)]" aria-hidden="true" /></div>
+            <div className="flex items-center justify-between gap-3"><div className="min-w-0"><h2 id="quick-actions-title" className="text-base font-bold tracking-tight text-foreground">Quick actions</h2><p className="mt-1 text-xs text-muted-foreground">Jump into a learning task.</p></div><SparklesIcon className="size-5 text-[var(--theme-primary)]" aria-hidden="true" /></div>
             <div className="mt-4 grid grid-cols-2 gap-2">
               <QuickAction href="/upload" label="Upload" icon={UploadIcon} />
               <QuickAction href="/dashboard/docs" label="Library" icon={FileTextIcon} />
@@ -138,18 +138,18 @@ export function DashboardOverview({
       ) : null}
 
       <div className="grid gap-4 xl:grid-cols-12">
-        <section className="xl:col-span-8" aria-labelledby="recent-materials-title">
+        <section className="min-w-0 xl:col-span-8" aria-labelledby="recent-materials-title">
           <div className="flex items-end justify-between gap-4 px-1 pb-4">
-            <div><h2 id="recent-materials-title" className="text-lg font-bold tracking-tight text-foreground">Recent learning materials</h2><p className="mt-1 text-sm text-muted-foreground">Your latest sources, ready when you are.</p></div>
+            <div className="min-w-0"><h2 id="recent-materials-title" className="text-lg font-bold tracking-tight text-foreground">Recent learning materials</h2><p className="mt-1 text-sm text-muted-foreground">Your latest sources, ready when you are.</p></div>
             <Link href="/dashboard/docs" className="bento-text-link shrink-0">View library<ArrowRightIcon className="size-3.5" aria-hidden="true" /></Link>
           </div>
-          <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-[0_12px_30px_-24px_rgba(15,23,42,0.35)]">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-[0_12px_30px_-24px_rgba(15,23,42,0.35)]">
             {recentDocuments.length ? recentDocuments.map((document) => <RecentMaterial key={document.id} document={document} />) : <div className="px-5 py-10 text-center"><p className="font-semibold text-foreground">No materials yet</p><p className="mt-1 text-sm text-muted-foreground">Your uploaded sources will appear here.</p></div>}
           </div>
         </section>
 
         <section className="bento-activity xl:col-span-4" aria-labelledby="activity-title">
-          <div className="flex items-start justify-between gap-3"><div><p className="bento-kicker">Last seven days</p><h2 id="activity-title" className="mt-1 text-lg font-bold tracking-tight text-foreground">Quiz activity</h2></div><span className="bento-activity-streak"><FlameIcon className="size-3.5" aria-hidden="true" />{stats.streak_days}d</span></div>
+          <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="bento-kicker">Last seven days</p><h2 id="activity-title" className="mt-1 text-lg font-bold tracking-tight text-foreground">Quiz activity</h2></div><span className="bento-activity-streak"><FlameIcon className="size-3.5" aria-hidden="true" />{stats.streak_days}d</span></div>
           {hasRecentQuizActivity ? <ol className="mt-7 grid grid-cols-7 gap-2" aria-label="Quiz activity by day">{activityDays.map((day) => <li key={day.key} className="min-w-0 text-center"><span role="img" aria-label={`${day.fullLabel}: ${day.active ? "quiz activity recorded" : "no quiz activity recorded"}`} className={`mx-auto block h-11 w-full max-w-10 rounded-lg border ${day.active ? "border-[var(--theme-primary)] bg-[var(--theme-primary)] shadow-[0_8px_18px_var(--theme-shadow)]" : "border-border bg-muted"}`} /><span className="mt-2 block text-[10px] font-bold uppercase tracking-wide text-muted-foreground">{day.label}</span></li>)}</ol> : <div className="mt-7 rounded-xl border border-dashed border-border bg-muted/45 px-4 py-6 text-center"><p className="text-sm font-semibold text-foreground">No quiz activity yet</p><p className="mt-1 text-xs leading-5 text-muted-foreground">Complete a saved document quiz to see activity here.</p></div>}
           <p className="mt-5 text-xs leading-5 text-muted-foreground">This shows recorded quiz activity, not total study time.</p>
         </section>
